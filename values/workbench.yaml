@@ -1,0 +1,220 @@
+# Posit Workbench on GKE Autopilot: values for Posit's chart rstudio-workbench 0.22.7 (Workbench 2026.10.0).
+#
+# Complete: this is everything we change from the chart's defaults. ${VARIABLES} are filled in from
+# env.sh by ./scripts/deploy.sh (see rendered/workbench-values.yaml after a run).
+# Secrets are referenced by name only; ./scripts/deploy.sh bootstrap creates them.
+
+# --- Images -------------------------------------------------------------------------------------
+# Three images: the server, a session-init container that delivers the IDE components to session
+# pods (its tag must match the Workbench version), and the session image (R/Python).
+image:
+  repository: posit/workbench
+  tag: "2026.10.0-ubuntu-24.04"
+components:
+  sessionInit:
+    image:
+      repository: posit/workbench-session-init
+      tag: "2026.10.0"
+session:
+  image:
+    # The "-std" variant: the default one lacks system libraries that Package Manager's Linux
+    # binaries need at load time (e.g. libuv.so.1 for the R package fs, which Shiny depends on).
+    repository: posit/workbench-session
+    tag: "R4.6.1-python3.15.1-ubuntu-24.04-std"
+
+license:
+  file:
+    secret: posit-licenses
+    secretKey: workbench.lic
+
+# Keys that must stay the same across deploys. If left to the chart, it generates them, and with
+# `helm template` (Argo CD, Flux) they change on every render: everyone is logged out.
+secureCookieKey:
+  existingSecret: workbench-secure-cookie-key
+launcherPem:
+  existingSecret: workbench-launcher-pem
+
+# Test login: one local user "rstudio" (password in the Secret workbench-test-user, created by
+# ./scripts/deploy.sh bootstrap). For SAML/OIDC, set userCreate: false and see config.server below.
+userCreate: true
+userPassword:
+  existingSecret: workbench-test-user
+
+pod:
+  # Stops Autopilot's node consolidation from moving the server (see docs/autopilot-gotchas.md).
+  annotations:
+    cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+  # Example governance labels. Replace with your organization's, or delete. (Session pods get theirs
+  # from launcher.templateValues below: pod.labels only reaches the server pod.)
+  labels:
+    team: example-data-science-team
+    cost-center: "0000"
+
+# --- Storage ------------------------------------------------------------------------------------
+# Filestore (NFS, ReadWriteMany), bound to the static PersistentVolumes from k8s/storage.yaml.tpl.
+# All users' home directories share the one home volume.
+homeStorage:
+  create: true
+  mount: true
+  storageClassName: posit-nfs-static
+  volumeName: posit-workbench-home
+  requests:
+    storage: 128Gi
+sharedStorage:
+  create: true
+  mount: true
+  storageClassName: posit-nfs-static
+  volumeName: posit-workbench-shared
+  requests:
+    storage: 10Gi
+
+# --- Session pods -------------------------------------------------------------------------------
+# Session pods are created at runtime by Workbench, so they need their own settings here.
+launcher:
+  templateValues:
+    pod:
+      # A moved session pod kills the user's running session.
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+      # Autopilot's default is 1Gi ephemeral storage. The session-init container copies the IDE into
+      # the pod's local storage; Positron alone exceeds 1Gi, so sessions were evicted before opening.
+      # (CPU/memory come from the profile in config.profiles below; users can't change this one.)
+      ephemeralStorage:
+        request: 10Gi
+        limit: 10Gi
+      labels:
+        team: example-data-science-team
+        cost-center: "0000"
+
+# --- Workbench configuration --------------------------------------------------------------------
+config:
+  # Secret workbench-database holds database.conf (provider, connection-uri, password).
+  database:
+    conf:
+      existingSecret: workbench-database
+
+  server:
+    rserver.conf:
+      # Needed by the load balancer health check (HealthCheckPolicy below).
+      server-health-check-enabled: 1
+      # Package Manager integration for RStudio Pro: vulnerability info and package metadata in the
+      # Packages pane.
+      posit-package-manager-url: "http://posit-pm-rstudio-pm.${NAMESPACE}.svc.cluster.local"
+      # For SAML (e.g. Okta) with accounts created on first login, add:
+      #   auth-saml: 1
+      #   auth-saml-metadata-url: "https://<idp>/app/<app-id>/sso/saml/metadata"
+      #   auth-saml-sp-attribute-username: Username
+      #   auth-saml-sp-attribute-groups: groups
+      #   user-provisioning-enabled: 1
+      #   user-provisioning-register-on-first-login: 1
+      #   admin-enabled: 1
+      #   admin-group: "<admins-group>"
+      # With HTTPS at the Gateway, also: auth-cookies-force-secure: 1, www-same-site: lax,
+      # www-enable-origin-check: 1.
+
+    # Enforced settings for Positron and VS Code sessions: users can't change them ("Managed by
+    # organization"). extensions.autoUpdate must be the string "off": a boolean is silently ignored
+    # since Code OSS 1.130. Remove these three entries if you don't want enforced settings.
+    positron-enforced-settings.json: |
+      {
+        "telemetry.telemetryLevel": "off",
+        "extensions.autoUpdate": "off",
+        "extensions.autoCheckUpdates": false,
+        "files.autoSave": "afterDelay"
+      }
+    vscode-enforced-settings.json: |
+      {
+        "telemetry.telemetryLevel": "off",
+        "extensions.autoUpdate": "off",
+        "extensions.autoCheckUpdates": false,
+        "files.autoSave": "afterDelay"
+      }
+    # /etc/rstudio/profiles: [*] = every user. Use [@group] or [user] sections for others. The chart
+    # mounts config.server files at /mnt/configmap/rstudio/.
+    profiles:
+      "*":
+        positron-enforced-settings: /mnt/configmap/rstudio/positron-enforced-settings.json
+        vscode-enforced-settings: /mnt/configmap/rstudio/vscode-enforced-settings.json
+
+  # The chart mounts home storage into session pods but not shared storage. Without this, every
+  # session logs "Permission denied" on /var/lib/rstudio-server/shared-storage and features such as
+  # New Project fail quietly. Posit's docs: mount shared storage into sessions at the same path.
+  serverDcf:
+    launcher-mounts:
+      - MountType: KubernetesPersistentVolumeClaim
+        ClaimName: posit-workbench-rstudio-workbench-shared-storage
+        MountPath: /var/lib/rstudio-server/shared-storage
+        SubPath: shared-storage
+
+  session:
+    rsession.conf:
+      default-rsconnect-server: "http://${CONNECT_HOST}/"   # one-click publishing to Connect
+      session-timeout-minutes: 60
+    # Sessions install packages from the in-cluster Package Manager.
+    repos.conf:
+      CRAN: "http://posit-pm-rstudio-pm.${NAMESPACE}.svc.cluster.local/cran/__linux__/noble/latest"
+    pip.conf:
+      global:
+        index-url: "http://posit-pm-rstudio-pm.${NAMESPACE}.svc.cluster.local/pypi/latest/simple"
+        trusted-host: "posit-pm-rstudio-pm.${NAMESPACE}.svc.cluster.local"
+
+  profiles:
+    launcher.kubernetes.profiles.conf:
+      "*":
+        # Session size. Requests = limits, since Autopilot sizes and bills pods by requests and
+        # forces limits down to them anyway.
+        default-cpus: "1.0"
+        default-cpus-request: "1.0"
+        default-mem-mb: "4096"
+        default-mem-mb-request: "4096"
+        max-cpus: "4.0"
+        max-cpus-request: "4.0"
+        max-mem-mb: "16384"
+        max-mem-mb-request: "16384"
+        # Users can only launch the images Workbench lists (session.image), not type any image.
+        allow-unknown-images: 0
+
+  # The bundled SSSD isn't needed for local users or SAML/OIDC provisioning.
+  sssd:
+    enabled: false
+
+# --- Ingress: GKE Gateway API -------------------------------------------------------------------
+extraObjects:
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: HTTPRoute
+    metadata:
+      name: posit-workbench
+    spec:
+      parentRefs:
+        - name: ${GW_NAME}
+          namespace: ${GW_NAMESPACE}
+      hostnames: ["${WB_HOST}"]
+      rules:
+        - backendRefs:
+            - name: posit-workbench-rstudio-workbench   # the Service the chart creates for release "posit-workbench"
+              port: 80
+  # Session affinity and a long backend timeout (Workbench uses long polling and WebSockets; on Google
+  # load balancers the timeout caps a WebSocket's life).
+  - apiVersion: networking.gke.io/v1
+    kind: GCPBackendPolicy
+    metadata:
+      name: posit-workbench
+    spec:
+      default:
+        timeoutSec: 3600
+        sessionAffinity:
+          type: GENERATED_COOKIE
+          cookieTtlSec: 86400
+      targetRef: { group: "", kind: Service, name: posit-workbench-rstudio-workbench }
+  # Without this the load balancer probes "/", gets a 302 to the login page, and returns 502s.
+  - apiVersion: networking.gke.io/v1
+    kind: HealthCheckPolicy
+    metadata:
+      name: posit-workbench
+    spec:
+      default:
+        config:
+          type: HTTP
+          httpHealthCheck:
+            requestPath: /health-check
+      targetRef: { group: "", kind: Service, name: posit-workbench-rstudio-workbench }

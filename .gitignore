@@ -1,0 +1,7 @@
+# Generated passwords and keys (database password, Workbench cookie key / launcher key, test user)
+.secrets/
+# Filled-in values and rendered manifests (contain your IPs and hostnames)
+rendered/
+# Posit license files: never commit
+*.lic
+*.pem

@@ -1,0 +1,24 @@
+# Troubleshooting
+
+Problems we hit, what caused them, and the fix. The values in this repo already include the fixes; this is for when you change something or see one of these anyway.
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| A pod is evicted in a loop: `Pod ephemeral local storage usage exceeds the total limit of containers 1Gi` | Autopilot's default ephemeral storage (1Gi) | Explicit ephemeral storage for that pod (see `docs/autopilot-gotchas.md`) |
+| Workbench session goes to *Finished* without opening (Positron), or starts then *Killed*, exit 137 (RStudio) | Session pod evicted at 1Gi ephemeral storage | `launcher.templateValues.pod.ephemeralStorage` in `values/workbench.yaml`. Check: `kubectl get events \| grep Evicted` |
+| Every RStudio session logs `Permission denied` on `/var/lib/rstudio-server/shared-storage`; *New Project* does nothing | Shared storage not mounted into session pods | The `config.serverDcf.launcher-mounts` entry in `values/workbench.yaml` |
+| Connect publish fails with `r-missing-system-library`; build log shows `cannot open shared object file` (e.g. `libuv.so.1`) | The content image lacks a system library that a Package Manager binary needs | Use the `-std` image variant, or add the library to your image. Build logs: Connect pod, `/var/lib/rstudio-connect/jobs/*/*/job.stdout` |
+| Connect: "No environment satisfies the required language versions" | No environment declares the needed runtime (e.g. Quarto) | Add it to `executionEnvironments` (version and path from inside the image) |
+| Connect Python build fails: `Failed to fetch … (403 Forbidden)` from Package Manager | That version is blocked by the vulnerability rule | `curl -s http://posit-pm-rstudio-pm.<ns>.svc.cluster.local/pypi/latest/simple/<pkg>/` shows `data-yanked="blocked by security rules"`. Update the pin, or use `PM_VULN_RULE=--min-severity=7.0` |
+| Connect seems to ignore a changed `executionEnvironments` | Expected for ~1–2 minutes: the mounted file refreshes and Connect reloads it, no restart | Wait, then check `/etc/rstudio-connect/execution-environments/environments.yaml` in the pod |
+| Through the internal Gateway, a hostname returns `404` with body `fault filter abort` and `via: 1.1 google`, while the route is `Accepted` and the backend `HEALTHY` | The new route hasn't reached every load balancer proxy yet (it flaps 200/404 while rolling out) | Wait up to ~10 minutes after adding or changing a route; re-run `./scripts/deploy.sh smoke` |
+| The load balancer returns 503 for a product whose pod is healthy | After a lot of pod churn the NEG lags behind ("degraded mode") | Wait; check `gcloud compute backend-services get-health <name> --region <region>` |
+| After *Create Project* / switching projects, the old session sits at *Shutting down* and the new one never appears | The Workbench server pod was replaced during the handoff (upgrade, or node consolidation) | Refresh; if needed start a new session and open the project. Avoid upgrading Workbench while people are launching sessions |
+| `localhost:8787` (or 3939 / 4242) stops answering | `kubectl port-forward` pins to one pod and exits when it's replaced | `./scripts/deploy.sh forward` reconnects on its own; otherwise restart it |
+| `deploy.sh storage` exits with `No agent available` right after the job completes | On a brand-new Autopilot node the log agent wasn't ready yet | Harmless; the script treats the log fetch as non-fatal |
+| `gcloud sql instances create` fails with `[INTERNAL_ERROR]`; the instance shows `PENDING_CREATE` | Transient Google-side error while the create carries on | `scripts/infra.sh` waits up to 20 minutes for `RUNNABLE`. Don't delete it: a deleted instance's name can't be reused for about a week |
+| Any infra command fails with `Reauthentication failed. cannot prompt during non-interactive execution`, and **nothing is created or deleted** | Your Google login expired | `gcloud auth login --no-launch-browser` (from a normal terminal), re-run. The script checks the login first. Always re-check `./scripts/infra.sh status` after `down` |
+| A setting from one block of a values file is ignored | Duplicate top-level key in the same YAML file: the last one silently wins | `./scripts/deploy.sh` refuses to deploy such files; merge the blocks |
+| A key set to `null` shows up as `key=<nil>` in `rserver.conf` | Helm only drops nulls for keys the chart has a default for | Use an explicit value (`0`, `""`) instead of `null` |
+| `deploy.sh` (or `gcp` commands) say a kube context isn't found | The cluster's credentials aren't in your kubeconfig | `./scripts/infra.sh cluster` (re-fetches credentials) |
+| Private Service Access (`gcloud services vpc-peerings connect`) fails with a permission error | Your account lacks `servicenetworking.services.addPeering` | Not needed here: Cloud SQL uses Private Service Connect, Filestore uses direct peering |

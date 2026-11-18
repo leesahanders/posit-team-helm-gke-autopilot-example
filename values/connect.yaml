@@ -1,0 +1,202 @@
+# Posit Connect on GKE Autopilot: values for Posit's chart rstudio-connect 0.21.4 (Connect 2026.10.0).
+#
+# Complete: this is everything we change from the chart's defaults. ${VARIABLES} are filled in from
+# env.sh by ./scripts/deploy.sh (see rendered/connect-values.yaml after a run).
+# Secrets are referenced by name only; ./scripts/deploy.sh bootstrap creates them.
+
+# --- Images -------------------------------------------------------------------------------------
+# Three images: the server, an init container that delivers Connect's runtime to content pods
+# (its tag must match the Connect version), and the content image (executionEnvironments below).
+image:
+  repository: posit/connect
+  tag: "2026.10.0-ubuntu-24.04"
+
+license:
+  file:
+    secret: posit-licenses
+    secretKey: connect.lic
+
+pod:
+  # Stops Autopilot's node consolidation from moving the server (see docs/autopilot-gotchas.md).
+  annotations:
+    cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+  # Example governance labels. Replace with your organization's, or delete. (Content pods get theirs
+  # from defaultResourceJobBase below: pod.labels only reaches the server pod.)
+  labels:
+    team: example-data-science-team
+    cost-center: "0000"
+  env:
+    - name: CONNECT_POSTGRES_PASSWORD
+      valueFrom: { secretKeyRef: { name: posit-db, key: password-connect } }
+
+# --- Content runs in its own Kubernetes pods (off-host execution) --------------------------------
+# No privileged mode needed.
+backends:
+  kubernetes:
+    enabled: true
+    defaultInitContainer:
+      repository: posit/connect-content-init
+      tag: "2026.10.0"
+    # Template for every content pod. The chart adds its init container and runtime volume to it.
+    defaultResourceJobBase:
+      apiVersion: batch/v1
+      kind: Job
+      spec:
+        template:
+          metadata:
+            labels:
+              team: example-data-science-team
+              cost-center: "0000"
+          spec:
+            # Dedicated service account (created in extraObjects below). Bind GCP IAM to this one
+            # (Workload Identity), never to the namespace's default service account.
+            serviceAccountName: posit-connect-content
+            containers:
+              - name: connect-content
+                # Autopilot's default is 1Gi ephemeral storage; the R/Python/Quarto runtime is copied
+                # into an emptyDir that counts against it. CPU/memory come from config.Scheduler.
+                resources:
+                  requests:
+                    ephemeral-storage: 10Gi
+                  limits:
+                    ephemeral-storage: 10Gi
+
+# R / Python / Quarto available to content. Use the "-std" image variant: the default one lacks
+# system libraries that Package Manager's Linux binaries need at load time (e.g. libuv.so.1 for the
+# R package fs, which Shiny depends on). Paths checked inside this image.
+executionEnvironments:
+  - name: posit/connect-content:R4.6.1-python3.15.1-ubuntu-24.04-std
+    title: "R 4.6.1 / Python 3.15.1"
+    description: "Default runtime"
+    matching: any
+    r:
+      installations:
+        - version: "4.6.1"
+          path: /opt/R/4.6.1/bin/R
+    python:
+      installations:
+        - version: "3.15.1"
+          path: /opt/python/3.15.1/bin/python3
+    # Without a quarto block, Connect refuses content that needs Quarto.
+    quarto:
+      installations:
+        - version: "1.10.19"
+          path: /opt/quarto/bin/quarto
+
+# --- Storage ------------------------------------------------------------------------------------
+# Filestore (NFS, ReadWriteMany), bound to the static PersistentVolume posit-connect.
+sharedStorage:
+  create: true
+  mount: true
+  storageClassName: posit-nfs-static
+  volumeName: posit-connect
+  requests:
+    storage: 100Gi
+
+# --- Connect configuration (rstudio-connect.gcfg) ------------------------------------------------
+config:
+  Server:
+    Address: "http://${CONNECT_HOST}"     # with HTTPS at the Gateway: https://, plus HTTP.ForceSecure: true
+
+  # Test login: Connect's built-in accounts (the first account created becomes the admin).
+  # For SAML (e.g. Okta) with accounts and roles from groups, replace with:
+  #   Authentication:
+  #     Provider: saml
+  #   SAML:
+  #     IdPMetaDataURL: "https://<idp>/app/<app-id>/sso/saml/metadata"
+  #     IdPAttributeProfile: okta
+  #     GroupsAutoProvision: true
+  #   Authorization:
+  #     UserRoleGroupMapping: true
+  #     AdministratorRoleMapping: "<admins-group>"
+  #     PublisherRoleMapping: "<publishers-group>"
+  #     ViewerRoleMapping: "<viewers-group>"
+  Authentication:
+    Provider: password
+
+  Database:
+    Provider: Postgres
+  Postgres:
+    URL: "postgres://${DB_USER}@${SQL_IP}:5432/connect?sslmode=require"
+
+  # Point content at the in-cluster Package Manager (the chart's defaults point at the public one).
+  'RPackageRepository "CRAN"':
+    URL: "http://posit-pm-rstudio-pm.${NAMESPACE}.svc.cluster.local/cran/__linux__/noble/latest"
+  'RPackageRepository "RSPM"':
+    URL: "http://posit-pm-rstudio-pm.${NAMESPACE}.svc.cluster.local/cran/__linux__/noble/latest"
+  'PythonPackageRepository "PyPI"':
+    URL: "http://posit-pm-rstudio-pm.${NAMESPACE}.svc.cluster.local/pypi/latest/simple"
+
+  # CPU/memory for content pods. Without these, content gets Autopilot's 500m / 2Gi default.
+  # Defaults per process, plus caps publishers can't exceed. Autopilot forces limits = requests.
+  Scheduler:
+    CPURequest: 1
+    CPULimit: 1
+    MemoryRequest: 2G
+    MemoryLimit: 2G
+    MaxCPURequest: 4
+    MaxCPULimit: 4
+    MaxMemoryRequest: 16G
+    MaxMemoryLimit: 16G
+
+  # Protect only RENDERED content (reports, scheduled jobs) from node consolidation. On interactive
+  # content (Shiny) it would stop the cluster scaling down whenever someone kept an app open.
+  Kubernetes:
+    RenderedContentAnnotation:
+      - cluster-autoscaler.kubernetes.io/safe-to-evict=false
+
+  # These chart defaults are "ignored when Kubernetes.Enabled is enabled" (runtimes come from
+  # executionEnvironments), and the Python path doesn't match the image. Removed to avoid confusion.
+  Python:
+    Executable: null
+  Quarto:
+    Executable: null
+  R:
+    VersionMatching: major-minor        # Posit's recommendation over the default "nearest"
+
+# --- Ingress: GKE Gateway API -------------------------------------------------------------------
+extraObjects:
+  # Service account for content pods (see defaultResourceJobBase); Connect requires this label.
+  - apiVersion: v1
+    kind: ServiceAccount
+    metadata:
+      name: posit-connect-content
+      labels:
+        connect.posit.co/service-account: "true"
+  - apiVersion: gateway.networking.k8s.io/v1
+    kind: HTTPRoute
+    metadata:
+      name: posit-connect
+    spec:
+      parentRefs:
+        - name: ${GW_NAME}
+          namespace: ${GW_NAMESPACE}
+      hostnames: ["${CONNECT_HOST}"]
+      rules:
+        - backendRefs:
+            - name: posit-connect-rstudio-connect     # the Service the chart creates for release "posit-connect"
+              port: 80
+  # Session affinity and a long backend timeout. On Google load balancers the timeout is the MAXIMUM
+  # life of a WebSocket, not an idle timeout: 60 s (as in older GKE examples) drops Shiny apps every minute.
+  - apiVersion: networking.gke.io/v1
+    kind: GCPBackendPolicy
+    metadata:
+      name: posit-connect
+    spec:
+      default:
+        timeoutSec: 3600
+        sessionAffinity:
+          type: GENERATED_COOKIE
+          cookieTtlSec: 86400
+      targetRef: { group: "", kind: Service, name: posit-connect-rstudio-connect }
+  - apiVersion: networking.gke.io/v1
+    kind: HealthCheckPolicy
+    metadata:
+      name: posit-connect
+    spec:
+      default:
+        config:
+          type: HTTP
+          httpHealthCheck:
+            requestPath: /__ping__
+      targetRef: { group: "", kind: Service, name: posit-connect-rstudio-connect }
