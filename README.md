@@ -1,12 +1,14 @@
 # Posit Team on GKE Autopilot: a working example
 
-Posit Workbench, Connect and Package Manager on **Google Kubernetes Engine (Autopilot)**, deployed with Posit's own Helm charts. Everything is scripted: one command builds the Google Cloud infrastructure, one deploys the products, one tears it down.
+This repository runs Posit Workbench, Connect, and Package Manager on Google Kubernetes Engine (GKE) Autopilot. It uses Posit's own Helm charts. Scripts do all the work: one command builds the Google Cloud infrastructure, one installs the products, and one removes everything.
 
-Posit doesn't publish a GKE reference architecture, so this is a tested starting point. It runs out of the box, and every non-obvious setting has a comment explaining why it's there.
+Posit does not publish a GKE reference architecture. This repository gives you a tested starting point. It works without changes, and each unusual setting has a comment that explains why it is there.
 
-- **Products:** Workbench 2026.10.0, Connect 2026.10.0, Package Manager 2026.10.0 (charts `rstudio-workbench` 0.22.7, `rstudio-connect` 0.21.4, `rstudio-pm` 0.20.7).
-- **Kubernetes-native:** Workbench sessions and Connect content each run in their own pods (Job Launcher / off-host execution). No privileged containers.
-- **Private:** an internal-only load balancer, private DNS, a private-IP database. Nothing is exposed to the internet; you browse through `kubectl port-forward`.
+What you get:
+
+- Workbench 2026.10.0, Connect 2026.10.0, and Package Manager 2026.10.0. The chart versions are `rstudio-workbench` 0.22.7, `rstudio-connect` 0.21.4, and `rstudio-pm` 0.20.7.
+- Each Workbench session and each piece of Connect content runs in its own pod. No container needs privileged mode.
+- A private setup: an internal load balancer, private DNS, and a database with a private IP address only. Nothing is open to the internet. You open the products in your browser through `kubectl port-forward`.
 
 ## Architecture
 
@@ -26,7 +28,7 @@ Posit doesn't publish a GKE reference architecture, so this is a tested starting
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-## What's in this repo
+## Files in this repository
 
 ```
 env.sh                     the only file you edit: project, region, name prefix, license paths
@@ -47,11 +49,11 @@ docs/
 suggestions.md             improvements we'd suggest to Posit's charts, images and docs
 ```
 
-## Prerequisites
+## What you need first
 
-- **Tools:** `gcloud` with `gke-gcloud-auth-plugin` (`bash scripts/install-gcloud.sh`), `kubectl`, `helm` 3, `openssl`, `envsubst` (gettext), `python3` with PyYAML.
-- **A Google Cloud project with billing**, and permission to create VPCs, subnets, firewall rules, internal addresses and forwarding rules, Cloud SQL, Filestore, GKE clusters and Cloud DNS zones, and to enable APIs. Private Service Access permissions are *not* needed (Cloud SQL uses Private Service Connect).
-- **Posit licenses** for Workbench, Connect and Package Manager. Package Manager's vulnerability blocking needs its Enhanced or Advanced tier (or set `PM_VULN_RULE=""` to skip it).
+- Tools: `gcloud` with `gke-gcloud-auth-plugin` (install them with `bash scripts/install-gcloud.sh`), `kubectl`, `helm` 3, `openssl`, `envsubst` (from gettext), and `python3` with PyYAML.
+- A Google Cloud project with billing. Your account must be able to create VPCs, subnets, firewall rules, internal addresses, forwarding rules, Cloud SQL, Filestore, GKE clusters, and Cloud DNS zones, and to turn on APIs. You do not need Private Service Access permissions, because Cloud SQL uses Private Service Connect.
+- Posit licenses for Workbench, Connect, and Package Manager. Vulnerability blocking in Package Manager needs the Enhanced or Advanced tier. To skip it, set `PM_VULN_RULE=""`.
 
 ## Quick start
 
@@ -75,19 +77,27 @@ gcloud config set project <your-project>
 ./scripts/deploy.sh forward    # Ctrl-C to stop
 ```
 
+When `forward` runs, open the products here:
+
 | Product | URL | Login |
 |---|---|---|
-| Workbench | http://localhost:8787 | `rstudio` / the password in `.secrets/workbench-user.password` |
-| Connect | http://localhost:3939 | Click **Sign up**: the first account becomes the admin |
+| Workbench | http://localhost:8787 | User `rstudio`. The password is in `.secrets/workbench-user.password`. |
+| Connect | http://localhost:3939 | Click Sign up. The first account becomes the administrator. |
 | Package Manager | http://localhost:4242 | No login |
 
-Inside the VPC (and from pods) the products are also at `http://workbench.posit.internal`, `http://connect.posit.internal` and `http://packagemanager.posit.internal` through the internal load balancer.
+Inside the VPC, and from pods, the products are also at `http://workbench.posit.internal`, `http://connect.posit.internal`, and `http://packagemanager.posit.internal`. These addresses go through the internal load balancer.
 
-**Things to try:** start RStudio and Positron sessions; create a project; `install.packages("shiny")` (watch it come from the in-cluster Package Manager as a binary); run a Shiny app; publish it to Connect from RStudio; deploy Connect's gallery examples.
+Things to try:
 
-## Cost and teardown
+- Start an RStudio session and a Positron session.
+- Create a project.
+- Run `install.packages("shiny")`. The package comes from Package Manager in the cluster, as a binary.
+- Run a Shiny app, and publish it to Connect from RStudio.
+- Deploy the gallery examples in Connect.
 
-Roughly **$0.50–0.80 per hour** while running in us-central1 (Filestore Basic HDD 1 TiB ≈ $0.22, Autopilot pods, Cloud SQL `db-g1-small`, the internal load balancer). Check the [pricing calculator](https://cloud.google.com/products/calculator) for your region.
+## Cost and removal
+
+In us-central1, the setup costs about $0.50 to $0.80 per hour while it runs. The main costs are Filestore Basic HDD 1 TiB (about $0.22 per hour), the Autopilot pods, Cloud SQL `db-g1-small`, and the internal load balancer. For your region, use the [pricing calculator](https://cloud.google.com/products/calculator).
 
 ```bash
 ./scripts/infra.sh down           # deletes the cluster and Filestore, drops the databases, stops Cloud SQL
@@ -95,28 +105,39 @@ Roughly **$0.50–0.80 per hour** while running in us-central1 (Filestore Basic 
 ./scripts/infra.sh teardown all   # deletes everything, including Cloud SQL and the network
 ```
 
-`down` leaves about $0.02/hr (stopped Cloud SQL storage, a forwarding rule, a DNS zone) and makes the next `up` faster. `teardown all` removes everything; a deleted Cloud SQL instance's name can't be reused for about a week, so change `NAME_PREFIX` if you rebuild sooner. After `down`, `up` + `deploy.sh all` rebuilds from scratch: content, home directories and synced packages don't survive it.
+After `down`, about $0.02 per hour stays: the storage of the stopped Cloud SQL instance, one forwarding rule, and one DNS zone. The next `up` is faster. To remove everything, use `teardown all`. Google does not let you use the name of a deleted Cloud SQL instance again for about a week. If you build again before then, change `NAME_PREFIX`.
 
-If your Google login expires (it may, daily), the scripts stop and say so. Log in again and re-run.
+The commands `up` and `deploy.sh all` build everything again after `down`. Connect content, home directories, and synced packages do not survive.
 
-## Adapting it
+Your Google login can expire, sometimes daily. If it does, the scripts stop and tell you. Log in again and run the command again.
 
-- **Single sign-on:** commented SAML blocks in `values/workbench.yaml` and `values/connect.yaml` replace the local test user and Connect's password login.
-- **Private registry:** change each `image.repository` (and add `imagePullSecrets` unless you use Artifact Registry in the same project). Keep the upstream tags.
-- **Governance labels:** the `team` / `cost-center` labels are examples. Replace them with yours in all the places they appear in `values/`: server pods, Workbench session pods, Connect content pods.
-- **Sizes:** session profiles (`launcher.kubernetes.profiles.conf` in `workbench.yaml`), content defaults (`config.Scheduler` in `connect.yaml`), Package Manager `resources`. Before production, see the checklist in [docs/autopilot-gotchas.md](docs/autopilot-gotchas.md).
-- **Your own cluster / database / storage:** `values/` and `k8s/` work on any GKE Autopilot cluster with the Gateway API enabled. Skip `scripts/infra.sh`; `deploy.sh` finds the Cloud SQL endpoint, Gateway address and Filestore instance by the names in `env.sh` (see `lookup_infra` in `scripts/deploy.sh` to point it at resources named differently), and expects the database password in `.secrets/db.password`.
-- **Vulnerability blocking:** `PM_VULN_RULE=--vulns` (default, strict) or `--min-severity=7.0` (high and critical only). Strict blocking also blocks content that pins old, vulnerable versions.
+## How to change the setup
 
-`./scripts/deploy.sh render` writes the filled-in values and the full Kubernetes manifests to `rendered/` without touching the cluster. Useful for review, or for feeding a GitOps tool.
+- Single sign-on: `values/workbench.yaml` and `values/connect.yaml` have SAML settings in comments. Use them in place of the local test user and the Connect password login.
+- Private registry: change each `image.repository`, and keep the upstream tags. Add `imagePullSecrets`, unless you use Artifact Registry in the same project.
+- Labels: the `team` and `cost-center` labels are examples. Replace them with your own in each place in `values/`: the server pods, the Workbench session pods, and the Connect content pods.
+- Sizes: session sizes are in `launcher.kubernetes.profiles.conf` in `workbench.yaml`. Content sizes are in `config.Scheduler` in `connect.yaml`. Package Manager uses `resources`. Before you go to production, read the checklist in [docs/autopilot-gotchas.md](docs/autopilot-gotchas.md).
+- Your own cluster, database, or storage: `values/` and `k8s/` work on any GKE Autopilot cluster with Gateway API turned on. Skip `scripts/infra.sh`. The `deploy.sh` script finds the Cloud SQL endpoint, the Gateway address, and the Filestore instance by the names in `env.sh`. If your resources have other names, change `lookup_infra` in `scripts/deploy.sh`. The script expects the database password in `.secrets/db.password`.
+- Vulnerability blocking: `PM_VULN_RULE=--vulns` (the default) blocks every package version with a known vulnerability. This also blocks content that asks for old versions. `--min-severity=7.0` blocks only high and critical vulnerabilities.
+
+The command `./scripts/deploy.sh render` writes the completed values and all Kubernetes objects to `rendered/`. It does not change the cluster. Use it to review the setup, or as input for a GitOps tool.
 
 ## Not tested yet
 
-These are mentioned in the docs but haven't been run in this setup: Filestore Enterprise multishare through a StorageClass, Argo CD / Flux deployment, Secret Manager mounting / sync for Posit's secrets, Google-managed Prometheus scraping, PodDisruptionBudgets or grace periods instead of `safe-to-evict`, multiple replicas, HTTPS at the Gateway, and SSO.
+The docs mention these items, but we did not run them in this setup:
 
-## More
+- Filestore Enterprise multishare through a StorageClass.
+- Deployment with Argo CD or Flux.
+- Secret Manager for Posit's secrets, as mounted files or synced Secrets.
+- Metrics collection with Google-managed Prometheus.
+- PodDisruptionBudgets or longer grace periods in place of `safe-to-evict`.
+- More than one replica of each product.
+- HTTPS at the Gateway.
+- Single sign-on.
 
-- [docs/autopilot-gotchas.md](docs/autopilot-gotchas.md): what's different about Autopilot, storage, images, Gateway API and GitOps, and a production checklist.
-- [docs/troubleshooting.md](docs/troubleshooting.md): errors we hit and how to fix them.
-- [suggestions.md](suggestions.md): improvements for Posit's charts, images and docs.
-- Posit docs: [Helm charts](https://docs.posit.co/helm/), [Workbench Kubernetes](https://docs.posit.co/ide/server-pro/admin/job_launcher/kubernetes_plugin.html), [Connect off-host execution](https://docs.posit.co/connect/admin/), [Package Manager Kubernetes](https://docs.posit.co/rspm/admin/), [storage recommendations](https://docs.posit.co/getting-started/storage.html).
+## More information
+
+- [docs/autopilot-gotchas.md](docs/autopilot-gotchas.md): what is different on Autopilot for storage, images, Gateway API, and GitOps, and a checklist for production.
+- [docs/troubleshooting.md](docs/troubleshooting.md): errors we saw, and how to fix them.
+- [suggestions.md](suggestions.md): changes we suggest to Posit's charts, images, and docs.
+- Posit docs: [Helm charts](https://docs.posit.co/helm/), [Workbench on Kubernetes](https://docs.posit.co/ide/server-pro/admin/job_launcher/kubernetes_plugin.html), [Connect off-host execution](https://docs.posit.co/connect/admin/), [Package Manager on Kubernetes](https://docs.posit.co/rspm/admin/), [storage recommendations](https://docs.posit.co/getting-started/storage.html).

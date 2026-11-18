@@ -2,7 +2,7 @@
 #
 # Complete: this is everything we change from the chart's defaults. ${VARIABLES} are filled in from
 # env.sh by ./scripts/deploy.sh (see rendered/workbench-values.yaml after a run).
-# Secrets are referenced by name only; ./scripts/deploy.sh bootstrap creates them.
+# The files refer to Secrets by name only. ./scripts/deploy.sh bootstrap creates them.
 
 # --- Images -------------------------------------------------------------------------------------
 # Three images: the server, a session-init container that delivers the IDE components to session
@@ -77,8 +77,8 @@ launcher:
       annotations:
         cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
       # Autopilot's default is 1Gi ephemeral storage. The session-init container copies the IDE into
-      # the pod's local storage; Positron alone exceeds 1Gi, so sessions were evicted before opening.
-      # (CPU/memory come from the profile in config.profiles below; users can't change this one.)
+      # the pod's local storage. Positron alone needs more than 1Gi, so sessions stopped before they opened.
+      # (CPU and memory come from the profile in config.profiles below. Users cannot change this value.)
       ephemeralStorage:
         request: 10Gi
         limit: 10Gi
@@ -112,9 +112,9 @@ config:
       # With HTTPS at the Gateway, also: auth-cookies-force-secure: 1, www-same-site: lax,
       # www-enable-origin-check: 1.
 
-    # Enforced settings for Positron and VS Code sessions: users can't change them ("Managed by
+    # Enforced settings for Positron and VS Code sessions: users cannot change them ("Managed by
     # organization"). extensions.autoUpdate must be the string "off": a boolean is silently ignored
-    # since Code OSS 1.130. Remove these three entries if you don't want enforced settings.
+    # since Code OSS 1.130. If you do not want enforced settings, remove these three entries.
     positron-enforced-settings.json: |
       {
         "telemetry.telemetryLevel": "off",
@@ -174,7 +174,7 @@ config:
         # Users can only launch the images Workbench lists (session.image), not type any image.
         allow-unknown-images: 0
 
-  # The bundled SSSD isn't needed for local users or SAML/OIDC provisioning.
+  # Local users and SAML/OIDC provisioning do not need the bundled SSSD.
   sssd:
     enabled: false
 
@@ -193,8 +193,8 @@ extraObjects:
         - backendRefs:
             - name: posit-workbench-rstudio-workbench   # the Service the chart creates for release "posit-workbench"
               port: 80
-  # Session affinity and a long backend timeout (Workbench uses long polling and WebSockets; on Google
-  # load balancers the timeout caps a WebSocket's life).
+  # Session affinity and a long backend timeout. Workbench uses long polling and WebSockets. On Google
+  # load balancers, the timeout is the longest time that a WebSocket can stay open.
   - apiVersion: networking.gke.io/v1
     kind: GCPBackendPolicy
     metadata:

@@ -31,7 +31,7 @@ RENDER_DIR="${ROOT}/rendered"
 mkdir -p "${RENDER_DIR}" "${SECRETS_DIR}" && chmod 700 "${SECRETS_DIR}"
 
 # Package Manager vulnerability rule. "--vulns" blocks every version with ANY known vulnerability
-# (strict; it also blocks content that pins old versions, including some Posit gallery examples).
+# (strict). It also blocks content that asks for old versions, for example some Posit gallery examples.
 # "--min-severity=7.0" blocks only high and critical. Needs PM Enhanced or Advanced.
 PM_VULN_RULE="${PM_VULN_RULE:---vulns}"
 
@@ -46,7 +46,7 @@ require_cluster() {
 }
 
 lookup_infra() {
-  # Cloud SQL through its Private Service Connect endpoint; the Gateway on a regional INTERNAL address.
+  # Cloud SQL through its Private Service Connect endpoint. The Gateway on a regional INTERNAL address.
   SQL_IP="$(gcloud compute addresses describe "${SQL_PSC_ADDRESS}" --region "${REGION}" --project "${PROJECT_ID}" --format='value(address)')"
   GW_IP="$(gcloud compute addresses describe "${GW_IP_NAME}" --region "${REGION}" --project "${PROJECT_ID}" --format='value(address)')"
   NFS_IP="$(gcloud filestore instances describe "${FILESTORE_INSTANCE}" --zone "${FILESTORE_LOCATION}" --project "${PROJECT_ID}" --format='value(networks[0].ipAddresses[0])')"
@@ -166,7 +166,7 @@ sys.exit(bad)
 PY
 }
 
-# values/<product>.yaml use ${VARIABLES} for the environment-specific bits; fill them in.
+# values/<product>.yaml use ${VARIABLES} for the parts that depend on your environment. Fill them in.
 render_values() {
   check_values || die "Fix the duplicate keys above (merge the blocks) and re-run."
   export NAMESPACE GW_NAME GW_NAMESPACE DB_USER WB_HOST CONNECT_HOST PM_HOST
@@ -217,7 +217,7 @@ From your laptop, run ./scripts/deploy.sh forward and open:
 EOF
 }
 
-# Package Manager blocklist rules are server state (in its database), not config, so they're
+# Package Manager keeps blocklist rules in its database, not in its configuration file, so they are
 # created with the rspm CLI. Idempotent: skips a rule whose description already exists.
 # With GitOps (no kubectl exec), run the same command from a Job using an API token.
 step_pm_policy() {
@@ -251,7 +251,7 @@ step_warnings() {
 }
 
 # Calls each product through the INTERNAL load balancer from a throwaway pod, using the private DNS
-# names. Expected: Workbench 302 (login page), /health-check 200; Connect 307, /__ping__ 200;
+# names. Expected: Workbench 302 (login page), /health-check 200. Connect 307, /__ping__ 200.
 # Package Manager 307, /__ping__ 200.
 step_smoke() {
   require_cluster; lookup_infra

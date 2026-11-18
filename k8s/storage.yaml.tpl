@@ -2,7 +2,7 @@
 #
 # Static provisioning against one shared Filestore instance: each product gets its own
 # subdirectory, and the PVCs the Helm charts create bind to these PVs by name (volumeName).
-# This avoids dynamic provisioning, which on the Basic tier would create a whole new
+# This avoids dynamic provisioning. On the Basic tier, that makes a whole new
 # Filestore instance (and its multi-TiB minimum bill) for every single PVC.
 ---
 # No-op StorageClass: tells Kubernetes never to dynamically provision for this class.
@@ -14,7 +14,7 @@ provisioner: kubernetes.io/no-provisioner
 volumeBindingMode: Immediate
 ---
 # One-off job that creates the per-product directories on the share and sets ownership.
-# Runs as root but NOT privileged — Autopilot allows root UIDs; it's privileged mode it blocks.
+# Runs as root but NOT privileged. Autopilot allows root UIDs. It blocks privileged mode.
 # NFS ignores fsGroup, so anything that writes as a non-root UID needs its directory chowned here:
 #   uid 999 = Package Manager's rstudio-pm user, and rstudio-server for rootless Workbench.
 apiVersion: batch/v1
@@ -82,8 +82,8 @@ spec:
     server: ${NFS_IP}
     path: /${FILESTORE_SHARE}/workbench-shared
 ---
-# lookupcache=pos is Posit's recommendation for shared Connect / Package Manager data dirs —
-# stops stale negative-lookup caching from hiding files another pod just wrote.
+# Posit recommends lookupcache=pos for shared Connect and Package Manager data folders.
+# It stops stale negative-lookup caching from hiding files that another pod just wrote.
 apiVersion: v1
 kind: PersistentVolume
 metadata:

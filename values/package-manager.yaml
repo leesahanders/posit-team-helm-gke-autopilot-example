@@ -2,7 +2,7 @@
 #
 # Complete: this is everything we change from the chart's defaults. ${VARIABLES} are filled in from
 # env.sh by ./scripts/deploy.sh (see rendered/package-manager-values.yaml after a run).
-# Secrets are referenced by name only; ./scripts/deploy.sh bootstrap creates them.
+# The files refer to Secrets by name only. ./scripts/deploy.sh bootstrap creates them.
 
 # --- Image --------------------------------------------------------------------------------------
 # Pinned to the chart's app version. To use a private registry (Artifact Registry, Harbor), change
@@ -18,12 +18,12 @@ license:
 
 # --- Autopilot ----------------------------------------------------------------------------------
 # Sandboxing (only used for building packages from Git sources) sets seccompProfile: Unconfined,
-# which Autopilot doesn't allow. Without it, set config.Git.AllowUnsandboxedGitBuilds if you need Git builds.
+# which Autopilot does not allow. If you need Git builds, set config.Git.AllowUnsandboxedGitBuilds.
 enableSandboxing: false
 
 # Autopilot gives a pod with no requests 500m CPU / 2Gi / 1Gi ephemeral storage, and forces
-# limits = requests (no bursting). PM's first PyPI sync writes a 1.3 GB+ file to /tmp (local disk;
-# Server.TempDir can't be on the shared volume), so with the default it's evicted in a loop.
+# limits = requests (no bursting). The first PyPI sync writes a file of 1.3 GB or more to /tmp (local disk).
+# Server.TempDir cannot be on the shared volume. With the default, Autopilot stops the pod again and again.
 # CPU/memory: Posit's minimum is 2 cores / 4 GB, recommended 4 cores / 16 GB.
 resources:
   requests:
@@ -70,7 +70,7 @@ sharedStorage:
   requests:
     storage: 100Gi
 
-# PM runs as uid 999 and NFS ignores Kubernetes' fsGroup, so a new share owned by root isn't
+# Package Manager runs as uid 999, and NFS ignores the Kubernetes fsGroup. A new share that root owns is not
 # writable. This makes it writable before PM starts. Root, but not privileged (allowed on Autopilot).
 initContainers:
   - name: fix-share-ownership
@@ -99,7 +99,7 @@ config:
     CRAN: cran
     PyPI: pypi
   # Optional: serve only releases at least 3 days old, so a compromised new release reaches users
-  # later. Per source (applies to every repo on it). Vulnerability data isn't delayed, so with the
+  # later. It is set per source, for every repo on that source. Vulnerability data has no delay, so with the
   # blocklist rule from ./scripts/deploy.sh pm-policy a version reported vulnerable during the delay
   # never appears. Delete these three blocks to serve releases immediately.
   CRAN:
@@ -135,6 +135,6 @@ extraObjects:
         config:
           type: HTTP
           httpHealthCheck:
-            # /__ping__ answers even when a node is starting or offline; /__cluster-health__ doesn't.
+            # /__ping__ answers even when a node is starting or offline. /__cluster-health__ does not.
             requestPath: /__cluster-health__
       targetRef: { group: "", kind: Service, name: posit-pm-rstudio-pm }

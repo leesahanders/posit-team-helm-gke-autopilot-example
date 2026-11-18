@@ -2,7 +2,7 @@
 #
 # Complete: this is everything we change from the chart's defaults. ${VARIABLES} are filled in from
 # env.sh by ./scripts/deploy.sh (see rendered/connect-values.yaml after a run).
-# Secrets are referenced by name only; ./scripts/deploy.sh bootstrap creates them.
+# The files refer to Secrets by name only. ./scripts/deploy.sh bootstrap creates them.
 
 # --- Images -------------------------------------------------------------------------------------
 # Three images: the server, an init container that delivers Connect's runtime to content pods
@@ -53,8 +53,8 @@ backends:
             serviceAccountName: posit-connect-content
             containers:
               - name: connect-content
-                # Autopilot's default is 1Gi ephemeral storage; the R/Python/Quarto runtime is copied
-                # into an emptyDir that counts against it. CPU/memory come from config.Scheduler.
+                # Autopilot's default is 1Gi ephemeral storage. Connect copies the R/Python/Quarto runtime
+                # into an emptyDir, which uses the same space. CPU and memory come from config.Scheduler.
                 resources:
                   requests:
                     ephemeral-storage: 10Gi
@@ -128,7 +128,7 @@ config:
     URL: "http://posit-pm-rstudio-pm.${NAMESPACE}.svc.cluster.local/pypi/latest/simple"
 
   # CPU/memory for content pods. Without these, content gets Autopilot's 500m / 2Gi default.
-  # Defaults per process, plus caps publishers can't exceed. Autopilot forces limits = requests.
+  # Defaults for each process, and maximums that publishers cannot go over. Autopilot sets limits = requests.
   Scheduler:
     CPURequest: 1
     CPULimit: 1
@@ -140,13 +140,13 @@ config:
     MaxMemoryLimit: 16G
 
   # Protect only RENDERED content (reports, scheduled jobs) from node consolidation. On interactive
-  # content (Shiny) it would stop the cluster scaling down whenever someone kept an app open.
+  # content (Shiny), it stops the cluster from removing a node while someone has an app open.
   Kubernetes:
     RenderedContentAnnotation:
       - cluster-autoscaler.kubernetes.io/safe-to-evict=false
 
-  # These chart defaults are "ignored when Kubernetes.Enabled is enabled" (runtimes come from
-  # executionEnvironments), and the Python path doesn't match the image. Removed to avoid confusion.
+  # Connect ignores these chart defaults on Kubernetes ("ignored when Kubernetes.Enabled is enabled").
+  # The runtimes come from executionEnvironments, and the Python path is wrong for the image. Removed.
   Python:
     Executable: null
   Quarto:
@@ -156,7 +156,7 @@ config:
 
 # --- Ingress: GKE Gateway API -------------------------------------------------------------------
 extraObjects:
-  # Service account for content pods (see defaultResourceJobBase); Connect requires this label.
+  # Service account for content pods (see defaultResourceJobBase). Connect requires this label.
   - apiVersion: v1
     kind: ServiceAccount
     metadata:

@@ -1,76 +1,102 @@
-# Posit Team on GKE Autopilot: gotchas and why each setting exists
+# Posit Team on GKE Autopilot: problems and the settings that fix them
 
-What we ran into deploying Workbench, Connect and Package Manager (2026.10.0) on GKE Autopilot, and what in `values/` handles it. The short version: **it works, with no privileged mode and no Autopilot rejections**, as long as you set resources explicitly, protect pods from node consolidation, and pick the right images and storage.
+This page lists the problems that we found when we ran Workbench, Connect, and Package Manager (2026.10.0) on GKE Autopilot. For each problem, it names the setting in `values/` that fixes it.
+
+In short, the products work on Autopilot. No pod needs privileged mode, and Autopilot rejected no pod. You must set resources yourself, protect pods from node consolidation, and choose the correct images and storage.
 
 ## Autopilot
 
-**Every pod without requests gets 500m CPU / 2Gi memory / 1Gi ephemeral storage, and limits are forced equal to requests** (no bursting). 1Gi of local disk is the trap:
+### Default resources
 
-| Pod | What happened at 1Gi | Setting |
+If a pod requests no resources, Autopilot gives it 500m CPU, 2Gi memory, and 1Gi ephemeral storage. Ephemeral storage is the local disk space that a pod can use. Autopilot also sets each limit equal to the request, so a pod cannot use more when it needs more.
+
+The 1Gi of disk space causes most of the problems:
+
+| Pod | What happened with 1Gi | Fix |
 |---|---|---|
-| Package Manager | First PyPI sync writes 1.3 GB+ to `/tmp`; pod evicted in a loop | `resources` (10Gi ephemeral, 2 CPU / 8Gi) in `package-manager.yaml` |
-| Workbench session | Session-init copies the IDE into local storage; Positron exceeded 1Gi before opening, RStudio was killed after starting (exit 137) | `launcher.templateValues.pod.ephemeralStorage` in `workbench.yaml` |
-| Connect content | Runtime copied into an `emptyDir` that counts against the limit | `defaultResourceJobBase` container `ephemeral-storage` in `connect.yaml` |
+| Package Manager | The first PyPI sync writes more than 1.3 GB to `/tmp`. Autopilot stopped the pod again and again. | `resources` (10Gi ephemeral storage, 2 CPU, 8Gi memory) in `package-manager.yaml` |
+| Workbench session | The session-init container copies the IDE to local disk. A Positron session went over 1Gi before it opened. An RStudio session started and then stopped (exit code 137). | `launcher.templateValues.pod.ephemeralStorage` in `workbench.yaml` |
+| Connect content | Connect copies its runtime into an `emptyDir` volume, which uses the same 1Gi. | The `ephemeral-storage` setting of the container in `defaultResourceJobBase` in `connect.yaml` |
 
-Eviction messages say `Pod ephemeral local storage usage exceeds the total limit of containers 1Gi`. Connect content also needs `config.Scheduler` CPU/memory, or it runs on the 500m / 2Gi default. The Workbench and Connect *servers* still use the default here; size them for your user count in production.
+When this happens, the event says `Pod ephemeral local storage usage exceeds the total limit of containers 1Gi`.
 
-**Nothing privileged is needed.** All three servers, a root-but-unprivileged NFS setup job, session pods and content pods were admitted unchanged, in a project where Autopilot privileged allowlists are blocked by org policy. The one Autopilot incompatibility is Package Manager's `enableSandboxing: true` (seccomp `Unconfined`), so it's off.
+Connect content also needs CPU and memory in `config.Scheduler`. Without it, content gets the 500m CPU and 2Gi memory default. In this repository, the Workbench and Connect servers still use the default. For production, size them for your number of users.
 
-**Node consolidation moves pods.** Autopilot's autoscaler removed a node and moved the Workbench and Connect servers mid-test. A moved Workbench server breaks session launches and project switches in progress; a moved session pod ends that user's session. The values set `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` on the three servers and on session pods, and Connect's `RenderedContentAnnotation` on rendered content only (not Shiny apps, which would stop the cluster scaling down whenever an app is open). On Autopilot this protects a pod from scale-down and node auto-upgrades for at least 7 days, at no extra cost (Autopilot bills per pod, not per node). It doesn't protect against preemption, maintenance, node repair or OOM, and a cluster can have at most 50 such workloads (distinct CPU requests).
+### Privileged mode
 
-### If your platform forbids `safe-to-evict: "false"`
+No pod needs privileged mode. Autopilot accepted all three servers, the session pods, the content pods, and a setup job that runs as root without privileges. We tested this in a project where an organization policy blocks privileged exceptions on Autopilot.
 
-| Alternative | What it does | Limits |
+The only setting that Autopilot does not accept is `enableSandboxing: true` in Package Manager, because it uses seccomp `Unconfined`. The values turn it off. It only affects builds from Git sources.
+
+### Node consolidation
+
+Node consolidation is when Autopilot moves pods off a node so that it can remove the node. During our test, Autopilot moved the Workbench and Connect servers. When the Workbench server moves, session starts and project changes that are in progress fail. When a session pod moves, the user's session ends.
+
+The values put the annotation `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` on the three servers and on the session pods. Connect puts it on rendered content (reports and scheduled jobs) only, through `RenderedContentAnnotation`. It does not go on interactive content such as Shiny apps. If it did, the cluster could not remove a node while a user had an app open.
+
+On Autopilot, this annotation protects a pod from consolidation and from node upgrades for at least 7 days. It costs nothing extra, because Autopilot bills for pods, not for nodes. It does not protect against preemption, maintenance, node repair, or out-of-memory events. A cluster can have at most 50 workloads with this protection.
+
+### If your platform does not allow `safe-to-evict: "false"`
+
+We did not test these options:
+
+| Option | What it does | Limits |
 |---|---|---|
-| Longer `pod.terminationGracePeriodSeconds` | The pod gets time to shut down cleanly before it's killed | The pod still goes away: users are still bounced and sessions still end. The autoscaler may cap how much grace it honours on scale-down. The Workbench chart has no grace-period setting for **session** pods. |
-| `podDisruptionBudget` (all three charts) | Standard Kubernetes; the autoscaler won't evict below `minAvailable` | With 1 replica it blocks eviction much like the annotation. With 2+ replicas it allows one at a time (needs a license with enough activations). |
-| Protect rendered content only | Connect `RenderedContentAnnotation`; leave interactive content and sessions unprotected | Sessions and Shiny users still get interrupted |
-| Workbench auto-suspend for idle sessions | Less running state to lose | Doesn't help active sessions |
-
-(These alternatives weren't tested here.)
+| A longer `pod.terminationGracePeriodSeconds` | The pod gets more time to shut down before Kubernetes stops it. | The pod still goes away. Users still lose their connection, and sessions still end. The autoscaler can ignore a long grace period. The Workbench chart has no grace period setting for session pods. |
+| `podDisruptionBudget` (in all three charts) | A standard Kubernetes rule. The autoscaler does not stop more pods than the rule allows. | With 1 replica, it blocks the move in the same way as the annotation. With 2 or more replicas, one pod at a time can move. More replicas need a license with enough activations. |
+| Protect rendered content only | Use Connect `RenderedContentAnnotation`. Do not protect interactive content or sessions. | Users of sessions and Shiny apps still lose their connection. |
+| Suspend idle Workbench sessions | Idle sessions save their state and stop. | It does not help sessions that are in use. |
 
 ## Images
 
-Use the **`-std`** variants of `posit/workbench-session` and `posit/connect-content`. The no-suffix variant lacks system libraries that Package Manager's Linux binaries load at runtime: the R package `fs` (needed by `sass` → `bslib` → `shiny`) fails with `libuv.so.1: cannot open shared object file`, and Connect reports `r-missing-system-library`. If you build your own images, include the same system libraries. In the content image, R is at `/opt/R/4.6.1/bin/R`, Python at `/opt/python/3.15.1/bin/python3`, Quarto at `/opt/quarto/bin/quarto`. Without a `quarto` block in `executionEnvironments`, Connect refuses Quarto content ("No environment satisfies the required language versions").
+Use the `-std` variants of `posit/workbench-session` and `posit/connect-content`. The variant without a suffix does not have some system libraries that Package Manager binaries load. For example, the R package `fs` needs `libuv`. It fails with `libuv.so.1: cannot open shared object file`, and Connect shows `r-missing-system-library`. Shiny needs `fs` (through `sass` and `bslib`), so Shiny apps fail.
+
+If you build your own images, include the same system libraries.
+
+In the content image, R is at `/opt/R/4.6.1/bin/R`, Python is at `/opt/python/3.15.1/bin/python3`, and Quarto is at `/opt/quarto/bin/quarto`. If `executionEnvironments` has no `quarto` block, Connect does not accept Quarto content. It shows "No environment satisfies the required language versions".
 
 ## Storage (Filestore)
 
-- Posit's storage guidance: Filestore **Basic** is the primary recommendation on GCP; Zonal and Enterprise have higher latency (replicated). Google Cloud Storage isn't supported for any of the products (FUSE mounts lack locking, real file ownership and the < 1 ms latency Posit asks for), and Package Manager supports only local, NFS or S3.
-- **Basic through a StorageClass creates a whole instance per PVC** (Basic SSD minimum 2.5 TiB each). Hence one instance with static PersistentVolumes per product (`k8s/storage.yaml.tpl`).
-- Multishare (many volumes on one instance) exists only on Enterprise. If you use it, add `mountOptions: [lookupcache=pos]` to the StorageClass (Posit's HA recommendation), and delete the PVCs before deleting the cluster, or the instance is orphaned and keeps billing. (Not tested in this repo.)
-- Package Manager runs as uid 999 and NFS ignores `fsGroup`: the `initContainers` entry makes its share writable.
-- The chart doesn't mount Workbench's **shared storage** into session pods; without the `launcher-mounts` entry every session logs `Permission denied` on `/var/lib/rstudio-server/shared-storage` and *New Project* fails quietly.
-- Posit recommends at least 500 GB for Package Manager in production (Bioconductor alone can be 220 GB per release).
+- Posit recommends Filestore Basic on GCP. The Zonal and Enterprise tiers are slower, because they copy data to more than one place.
+- Google Cloud Storage does not work for any of the three products. A mounted bucket has no file locking, no real file owners, and too much delay. Posit asks for less than 1 ms. Package Manager supports local disk, NFS, and S3 only.
+- If you use Filestore Basic through a StorageClass, Filestore creates one instance for each volume. A Basic SSD instance is at least 2.5 TiB. For this reason, this repository uses one instance and one static PersistentVolume for each product (`k8s/storage.yaml.tpl`).
+- Only the Enterprise tier can put many volumes on one instance (multishare). If you use it, add `mountOptions: [lookupcache=pos]` to the StorageClass, as Posit recommends. Delete the PVCs before you delete the cluster. If you do not, the Filestore instance stays and you continue to pay for it. We did not test multishare.
+- Package Manager runs as user ID 999, and NFS ignores the Kubernetes `fsGroup` setting. The `initContainers` entry makes the share writable for Package Manager.
+- The Workbench chart does not mount shared storage into session pods. Without the `launcher-mounts` entry, every session logs `Permission denied` on `/var/lib/rstudio-server/shared-storage`, and New Project does not work.
+- For production, Posit recommends at least 500 GB for Package Manager. Bioconductor alone can use 220 GB for each release.
 
 ## Ingress (Gateway API)
 
-- All three charts default `ingress.enabled: false`. Gateway API objects go in `extraObjects`: one `HTTPRoute` per product, attached to a shared Gateway in another namespace (`k8s/gateway.yaml.tpl` only accepts routes from the Posit namespace).
-- **Backend timeout 3600 s** (`GCPBackendPolicy`). On Google load balancers it's the maximum life of a WebSocket, not an idle timeout: older GKE examples use 60 s, which drops Shiny apps and sessions every minute.
-- **Health checks** (`HealthCheckPolicy`): Workbench `/health-check` (needs `server-health-check-enabled=1`, otherwise the LB probes `/`, gets a 302 and returns 502s), Connect `/__ping__`, Package Manager `/__cluster-health__`.
-- On the internal LB (`gke-l7-rilb`), a **new route can take ~10 minutes** to reach every proxy: until then you get `404` with body `fault filter abort` (and some requests succeed while others fail), even though the route is `Accepted` and the backend `HEALTHY`.
-- The extensions gallery for Positron / VS Code from Package Manager requires HTTPS with a trusted certificate (or a private CA via `NODE_EXTRA_CA_CERTS`); it's not set up here.
+- The three charts set `ingress.enabled: false` by default. The Gateway API objects go in `extraObjects`. Each product gets one `HTTPRoute`. Each route connects to a shared Gateway in another namespace. The Gateway in `k8s/gateway.yaml.tpl` accepts routes from the Posit namespace only.
+- The backend timeout is 3600 seconds, in `GCPBackendPolicy`. On Google load balancers, this timeout is the longest time that a WebSocket can stay open, not an idle timeout. Older GKE examples use 60 seconds, so Shiny apps and sessions lose their connection every minute.
+- Each product needs its own health check path, in `HealthCheckPolicy`. Workbench uses `/health-check`, which needs `server-health-check-enabled=1`. Without it, the load balancer checks `/`, gets a redirect (302), and returns 502 errors. Connect uses `/__ping__`. Package Manager uses `/__cluster-health__`.
+- On the internal load balancer (`gke-l7-rilb`), a new route can take about 10 minutes to reach every proxy. Until then, some requests get `404` with the text `fault filter abort`, and others work. This happens even when the route shows `Accepted` and the backend shows `HEALTHY`.
+- Package Manager can serve VS Code extensions to Positron and VS Code. This needs HTTPS with a trusted certificate, or a private certificate authority through `NODE_EXTRA_CA_CERTS`. This repository does not set it up.
 
 ## Secrets and GitOps
 
-- Workbench's `secure-cookie-key` and `launcher.pem` must come from `existingSecret`. Under `helm template` (Argo CD, Flux) the chart would otherwise generate new ones on every render and log everyone out.
-- GKE's managed Secret Manager add-on only **mounts** secrets as files. Workbench's keys and `database.conf` are mounted from Kubernetes Secrets, so they need a native Secret: Secret Manager's separate **sync** feature (`--enable-secret-sync`, GKE 1.33+, enabled on the cluster by `scripts/infra.sh`) can create them. Licenses can be mount-only (`license.file.secret: false` + a volume + `*_LICENSE_FILE_PATH`). Not tested here.
-- Package Manager blocklist rules (vulnerability blocking) live in its database, not its config, so they're created with `rspm` (`./scripts/deploy.sh pm-policy`); with GitOps, run it from a Job with an API token.
-- Strict vulnerability blocking (`--vulns`) blocks *any* known vulnerability, including low severity: content that pins old versions fails to build with `403 Forbidden` from Package Manager (we hit it with a gallery example pinning `tornado` 6.5.10). `PM_VULN_RULE=--min-severity=7.0` blocks only high and critical.
-- Changes to Connect's `executionEnvironments` don't restart Connect: by design, the mounted file updates and Connect reloads it within ~1–2 minutes.
+- Workbench's `secure-cookie-key` and `launcher.pem` must come from `existingSecret`. Argo CD and Flux use `helm template`. Without `existingSecret`, the chart makes new keys on every render, and all users are logged out.
+- The GKE Secret Manager add-on can only mount secrets as files. Workbench reads its keys and `database.conf` from Kubernetes Secrets, so it needs real Secrets. A separate Secret Manager feature can copy secrets into Kubernetes Secrets (`--enable-secret-sync`, GKE 1.33 and later). `scripts/infra.sh` turns it on for the cluster. You can mount the license files instead of using a Secret: set `license.file.secret: false`, add a volume, and set `*_LICENSE_FILE_PATH`. We did not test these options.
+- Package Manager keeps its blocklist rules (for vulnerability blocking) in its database, not in its configuration. You create them with `rspm`, through `./scripts/deploy.sh pm-policy`. With GitOps, run the same command from a Job with an API token.
+- The strict rule (`--vulns`) blocks every known vulnerability, also low ones. Content that asks for an old version then fails with `403 Forbidden` from Package Manager. We saw this with a gallery example that asks for `tornado` 6.5.10. The rule `PM_VULN_RULE=--min-severity=7.0` blocks only high and critical vulnerabilities.
+- Connect does not restart when you change `executionEnvironments`. This is by design. The mounted file updates, and Connect reads it again after 1 to 2 minutes.
 
 ## Labels and permissions
 
-- `pod.labels` only reaches the server pods. Session pods (`launcher.templateValues.pod.labels`) and content pods (`defaultResourceJobBase…metadata.labels`) need their own, or a required-labels policy rejects them.
-- Workbench and Connect create a Role and RoleBinding so they can launch pods. If your deployment tool can't create RBAC, have it pre-created and set `rbac.create: false`.
-- The charts create no CRDs and nothing cluster-scoped. The `extraObjects` use GKE-provided resources (Gateway API, `GCPBackendPolicy`, `HealthCheckPolicy`).
+- `pod.labels` puts labels on the server pods only. Session pods need `launcher.templateValues.pod.labels`. Content pods need the labels in the `metadata` of `defaultResourceJobBase`. Without them, a policy that requires labels rejects these pods.
+- Workbench and Connect create a Role and a RoleBinding, so that they can start pods. If your deployment tool cannot create these, ask your platform team to create them, and set `rbac.create: false`.
+- The charts create no CRDs and no objects outside the namespace. The objects in `extraObjects` use resource types that GKE provides: Gateway API, `GCPBackendPolicy`, and `HealthCheckPolicy`.
 
-## Production checklist
+## Checklist for production
 
-- **TLS at the Gateway:** a certificate on the listener; Workbench `auth-cookies-force-secure: 1`, `www-same-site: lax`, `www-enable-origin-check: 1`; Connect `HTTP.ForceSecure: true`; Package Manager `HTTP.ForceSecure: true`, `HTTP.NoWarning: true`; `https://` in every `Server.Address`.
-- **SSO:** SAML / OIDC instead of the local test user and password auth (commented blocks in `values/`). Then consider rootless Workbench (`pod.runAsRoot: false`).
-- **Database:** a dedicated (or HA) Cloud SQL tier, one user per product, `sslmode=verify-full` with `sslrootcert`; size connection pools (`MaxOpenConnections`) against `max_connections`.
-- **Upgrades:** don't run two versions at once (Connect: "do not run different versions of Connect in one environment"; Package Manager: take all nodes offline first). Use `strategy.type: Recreate` (or scale to 1) for version upgrades, and back up the database and data directories.
-- **Workbench HA:** check your license's activations before running 2 replicas; add a `podDisruptionBudget`.
-- **Sizing:** Workbench and Connect server `resources`; Package Manager storage ≥ 500 GB; session profiles in `launcher.kubernetes.profiles.conf`.
-- **Network:** private nodes + Cloud NAT if your platform requires it; allow egress to `rspm-sync.rstudio.com`, Posit license activation, and `open-vsx.org` (or your mirror).
-- **Identity:** dedicated Workload Identity service accounts for Workbench sessions (`launcher.templateValues.pod.serviceAccountName`) and Connect content (already set up); never bind GCP IAM to the namespace's `default` service account.
+- HTTPS at the Gateway: add a certificate to the listener, and use `https://` in each `Server.Address`. Also set:
+  - Workbench: `auth-cookies-force-secure: 1`, `www-same-site: lax`, and `www-enable-origin-check: 1`.
+  - Connect: `HTTP.ForceSecure: true`.
+  - Package Manager: `HTTP.ForceSecure: true` and `HTTP.NoWarning: true`.
+- Single sign-on: use SAML or OIDC in place of the local test user and the Connect password login. The values files have SAML settings in comments. After that, think about running Workbench without root (`pod.runAsRoot: false`).
+- Database: use a dedicated or high-availability Cloud SQL tier, and one database user for each product. Use `sslmode=verify-full` with `sslrootcert`. Make sure that the connection pools (`MaxOpenConnections`) fit in `max_connections`.
+- Upgrades: do not run two versions of a product at the same time. The Connect docs say "do not run different versions of Connect in one environment". For Package Manager, stop all nodes first. For a version upgrade, use `strategy.type: Recreate`, or scale to one replica. Back up the database and the data folders first.
+- Workbench with more than one replica: make sure that your license has enough activations, and add a `podDisruptionBudget`.
+- Sizes: set `resources` for the Workbench and Connect servers. Give Package Manager at least 500 GB of storage. Set the session sizes in `launcher.kubernetes.profiles.conf`.
+- Network: if your platform requires it, use private nodes and Cloud NAT. Allow outbound connections to `rspm-sync.rstudio.com`, to Posit license activation, and to `open-vsx.org` (or your copy of it).
+- Identity: use a separate Workload Identity service account for Workbench sessions (`launcher.templateValues.pod.serviceAccountName`) and for Connect content (already set up). Do not give Google Cloud permissions to the `default` service account of the namespace.

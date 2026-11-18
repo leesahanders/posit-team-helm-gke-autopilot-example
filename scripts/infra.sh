@@ -4,7 +4,7 @@
 # Service Connect), Filestore (static NFS storage), and one GKE Autopilot cluster.
 # Nothing gets a public IP except the Autopilot nodes' own egress.
 #
-# Every create step checks for existing resources first, so it's safe to re-run.
+# Every create step first checks for existing resources, so you can run it again safely.
 #
 # Usage:
 #   ./scripts/infra.sh prereqs              # tools, auth, enable APIs
@@ -130,7 +130,7 @@ sql_start() {
 }
 
 # gcloud can report a create failure (e.g. [INTERNAL_ERROR]) while Google keeps creating the
-# instance. Wait for the real outcome instead of giving up: deleting and retrying would burn the
+# instance. Wait for the real result. If you delete the instance and try again, Google blocks the
 # name for about a week.
 sql_wait_for_create() {
   local state i
@@ -223,8 +223,8 @@ cmd_cluster() {
   if ! cluster_exists; then
     # Autopilot already runs Dataplane V2, Workload Identity, the Filestore CSI driver, and
     # Google-managed Prometheus collection.
-    # --enable-secret-manager: the managed Secrets Store CSI provider (MOUNTS secrets as files;
-    #   it does not sync to Kubernetes Secrets).
+    # --enable-secret-manager: the managed Secrets Store CSI provider. It MOUNTS secrets as files.
+    #   It does not sync to Kubernetes Secrets.
     # --enable-secret-sync: Secret Manager's sync feature (GKE 1.33+), which creates native
     #   Kubernetes Secrets from SecretSync objects. Needed for Workbench's keys under Argo CD.
     G container clusters create-auto "${CLUSTER_AUTOPILOT}" \
@@ -280,7 +280,7 @@ cmd_down() {
     G filestore instances delete "${FILESTORE_INSTANCE}" --zone "${FILESTORE_LOCATION}" --quiet
   fi
   if sql_exists; then
-    # Filestore data is gone, so drop the databases too; otherwise Connect/PM point at content
+    # The Filestore data is gone, so drop the databases too. If not, Connect and PM point to content
     # and packages that no longer exist. 'up' recreates them empty.
     sql_start
     log "Dropping databases so the next 'up' starts clean"
@@ -334,7 +334,7 @@ cmd_teardown() {
     G dns managed-zones delete "${DNS_ZONE}" --quiet || warn "DNS zone delete failed"
   fi
   G compute firewall-rules delete "${LB_FIREWALL_RULE}" --quiet 2>/dev/null || true
-  # Filestore DIRECT_PEERING leaves a VPC peering behind; remove any so the VPC can be deleted.
+  # Filestore DIRECT_PEERING leaves a VPC peering. Remove it, so that the VPC can be deleted.
   for p in $(G compute networks peerings list --network "${NETWORK}" --format='value(peerings[].name)' 2>/dev/null | tr ';' ' '); do
     G compute networks peerings delete "$p" --network "${NETWORK}" --quiet || true
   done

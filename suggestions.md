@@ -1,151 +1,192 @@
 # Suggestions for Posit's Helm charts, images, and docs
 
-Improvements to Posit's charts at [rstudio/helm](https://github.com/rstudio/helm) (`rstudio-pm`, `rstudio-connect`, `rstudio-workbench`, and the shared `rstudio-library`), the session / content images, and the GKE docs. They come from deploying all three products on **GKE Autopilot** with this repo: Gateway API ingress, Filestore NFS, Cloud SQL, and a GitOps-style workflow in mind.
+This page lists changes that we suggest for Posit's Helm charts at [rstudio/helm](https://github.com/rstudio/helm), for the session and content images, and for the GKE docs. The charts are `rstudio-pm`, `rstudio-connect`, `rstudio-workbench`, and the shared `rstudio-library`.
 
-Tested with chart versions `rstudio-pm` 0.20.7, `rstudio-connect` 0.21.4, `rstudio-workbench` 0.22.7 (all 2026.10.0).
+We found these items when we deployed all three products on GKE Autopilot with this repository. The setup uses Gateway API for ingress, Filestore for NFS storage, and Cloud SQL. We tested chart versions `rstudio-pm` 0.20.7, `rstudio-connect` 0.21.4, and `rstudio-workbench` 0.22.7 (all 2026.10.0).
 
-**None of these is a hard blocker.** Every item has a values-file workaround today, and `values/` in this repo uses them. The suggestions would make the charts safe by default and save each team from rediscovering the workarounds.
+No item is a blocker. Each item has a workaround in the values files today, and the files in `values/` use these workarounds. The suggested changes make the charts safe by default, so that each team does not have to find the workarounds again.
 
-Evidence levels:
-- **Seen live**: reproduced on a running Autopilot cluster.
-- **From rendering**: found with `helm template`, confirmed in the rendered output.
-- **From review**: read from the chart source or Posit docs; not reproduced.
+Each item has one of these evidence levels:
+
+- Seen live: we saw the problem on a running Autopilot cluster.
+- From rendering: we found it with `helm template` and saw it in the output.
+- From review: we read it in the chart source or the Posit docs, but did not reproduce it.
 
 ## Summary
 
 | # | Where | Suggestion | Evidence | Impact |
 |---|---|---|---|---|
-| 1 | rstudio-pm | Default ephemeral storage that fits a PyPI/CRAN sync, or a dedicated temp volume | Seen live | **High**: PM evicted in a loop on Autopilot |
-| 2 | all three | Default (or document) resource requests for Autopilot, including **ephemeral storage for session and content pods** | Seen live | **High**: Workbench sessions evicted before opening; servers run on 500m CPU |
-| 3 | images (+ chart defaults) | Default session / content images lack system libraries that Package Manager binaries need | Seen live | **High**: Shiny content fails to deploy on the default image |
-| 4 | rstudio-workbench, rstudio-connect | Apply common labels to session and content pods | Seen live | **High** under a required-labels policy: every session and content run rejected |
-| 5 | rstudio-workbench | Make `helm template` (Argo CD / Flux) behaviour explicit for generated keys | From rendering | **High** for GitOps: users logged out on every sync |
-| 6 | all three | Autopilot guidance: protect pods from node consolidation | Seen live | **High** on Autopilot: consolidation moves the Workbench server and can kill running sessions |
-| 7 | rstudio-workbench | Mount shared storage into session pods by default | Seen live | Medium: `Permission denied` in every session; features fail quietly |
-| 8 | rstudio-workbench | Fix `extensions.autoUpdate: false` in the default Positron / VS Code settings (must be `"off"`) | From review | Medium: extensions auto-update despite the chart's intent |
-| 9 | all three | Native Gateway API (`HTTPRoute`) support | Seen live (via `extraObjects`) | Medium: works, but everyone hand-writes it |
-| 10 | rstudio-library | Skip `null` values when rendering config files | From rendering | Medium: a layered values file can't unset an inherited setting |
-| 11 | all three | Google-managed Prometheus `PodMonitoring` option | From review | Medium: metrics silently not collected on GKE |
-| 12 | rstudio-workbench (+ others) | Accept keys and DB config from any mounted file (CSI), not only Kubernetes Secrets | From review | Medium: blocks "mount-only" secret policies |
-| 13 | rstudio-pm | Built-in ownership init container, instead of an upgrade-only hook | From review | Medium: new NFS shares not writable by uid 999 |
-| 14 | rstudio-pm | Reconsider `enableSandboxing: true` as the default on Kubernetes | From review | Low/Medium: blocks Autopilot, gives no isolation on GKE nodes anyway |
-| 15 | docs | GKE examples: Gateway API, a 3600 s backend timeout, Autopilot notes | From review | Medium: the current GKE example drops WebSockets every 60 s |
-| 16 | distribution | Publish charts as OCI artifacts, if not already | From review | Low: eases mirroring to Artifact Registry / Harbor |
+| 1 | rstudio-pm | Give Package Manager enough ephemeral storage for a sync | Seen live | High. Autopilot stops Package Manager again and again. |
+| 2 | All three | Set or document resource requests for Autopilot, including ephemeral storage for session and content pods | Seen live | High. Workbench sessions stop before they open. |
+| 3 | Images | Add the system libraries that Package Manager binaries need to the default images | Seen live | High. Shiny content fails on the default image. |
+| 4 | rstudio-workbench, rstudio-connect | Put common labels on session and content pods | Seen live | High if a label policy is in use. Every session and content run fails. |
+| 5 | rstudio-workbench | Document how `helm template` (Argo CD, Flux) handles the generated keys | From rendering | High for GitOps. Users are logged out on every sync. |
+| 6 | All three | Tell Autopilot users how to protect pods from node consolidation | Seen live | High on Autopilot. Running sessions can stop. |
+| 7 | rstudio-workbench | Mount shared storage into session pods by default | Seen live | Medium. Every session logs `Permission denied`. |
+| 8 | rstudio-workbench | Change `extensions.autoUpdate: false` to `"off"` in the default settings | From review | Medium. Extensions update when they must not. |
+| 9 | All three | Support Gateway API (`HTTPRoute`) in the charts. Work is in progress in [rstudio/helm#865](https://github.com/rstudio/helm/pull/865). | Seen live | Medium. Every team writes the routes by hand. |
+| 10 | rstudio-library | Skip `null` values when the chart writes configuration files | From rendering | Medium. You cannot remove a setting in a second values file. |
+| 11 | All three | Add an option for Google-managed Prometheus (`PodMonitoring`) | From review | Medium. GKE does not collect the metrics. |
+| 12 | rstudio-workbench | Accept keys and database configuration from mounted files | From review | Medium. Some secret policies block the chart. |
+| 13 | rstudio-pm | Make the shared storage writable at first install | From review | Medium. A new NFS share is not writable for Package Manager. |
+| 14 | rstudio-pm | Turn `enableSandboxing` off by default, or document it | From review | Low to medium. It blocks Autopilot. |
+| 15 | Docs | Update the GKE examples | From review | Medium. The current example drops WebSockets every 60 seconds. |
+| 16 | Distribution | Publish the charts as OCI artifacts | From review | Low. It makes copies in private registries easier. |
 
 ## Details
 
-### 1. Package Manager: ephemeral storage on Autopilot (seen live)
+### 1. Package Manager needs more ephemeral storage on Autopilot
 
-PM's `resources` block is disabled by default. On Autopilot, a pod without requests gets 500m CPU, 2Gi memory and **1Gi ephemeral storage**, with limits forced equal to requests. On first startup PM syncs PyPI and writes a 1.3 GB+ snapshot into `Server.TempDir` (default `/tmp`, local disk). The pod exceeds 1Gi and is evicted ("Pod ephemeral local storage usage exceeds the total limit of containers 1Gi"); the replacement starts the same download; we saw 13+ evictions in about 6 minutes. Even with `resources.*.enabled: true`, the chart's default `ephemeralStorage` (request 100Mi, limit 200Mi) fails the same way. `Server.TempDir` can't be pointed at the shared volume: the docs say it may not be under `Server.DataDir`.
+Ephemeral storage is the local disk space that a pod can use. Autopilot gives a pod 500m CPU, 2Gi memory, and 1Gi ephemeral storage if the pod does not request more. It also sets each limit equal to the request. The `resources` block in the Package Manager chart is off by default, so Package Manager gets these defaults.
 
-**Suggestions:** raise the default `ephemeralStorage` well above a sync file's size (we use 10Gi), or add a `tempStorage` value that mounts an `emptyDir` / generic ephemeral volume and sets `Server.TempDir` to it. Document it in the README. Also note Posit's own sizing minimum (2 cores / 4 GB) next to the chart's defaults.
+At first start, Package Manager syncs PyPI. It writes a file of more than 1.3 GB to `Server.TempDir`, which is `/tmp` on the local disk. The pod goes over 1Gi, and Autopilot evicts (stops and removes) it with this message: "Pod ephemeral local storage usage exceeds the total limit of containers 1Gi". The new pod starts the same download. We saw more than 13 evictions in about 6 minutes.
+
+If you turn on `resources.*.enabled: true`, the chart default for `ephemeralStorage` (request 100Mi, limit 200Mi) fails in the same way. You cannot move `Server.TempDir` to the shared volume, because the docs do not allow it under `Server.DataDir`.
+
+We suggest a larger default for `ephemeralStorage` (we use 10Gi). Another option is a `tempStorage` value that mounts an `emptyDir` volume and sets `Server.TempDir` to it. Please also show the Posit minimum size (2 cores, 4 GB) next to the chart defaults.
 
 Workaround: `resources` in [`values/package-manager.yaml`](values/package-manager.yaml).
 
-### 2. Resource requests for Autopilot (seen live)
+### 2. Resource requests for Autopilot
 
-Workbench and Connect also ship without requests, so their servers run at Autopilot's 500m / 2Gi / 1Gi with no burst. More seriously:
-- **Workbench sessions are evicted.** The launcher profile sets CPU and memory but not ephemeral storage, so session pods get 1Gi. The session-init container copies the IDE into local storage; a Positron session exceeded 1Gi before it opened (shown as *Finished*), and an RStudio session started, then was killed (exit 137). Users can't fix it from the New Session dialog.
-- **Connect content pods** get the same 1Gi, and their runtime is copied into an `emptyDir` that counts against it. They also get no CPU / memory unless `Scheduler.*` is set.
+The Workbench and Connect charts also have no resource requests by default. Their servers get the Autopilot defaults from item 1, and they cannot use more CPU when they need it. The pods that Workbench and Connect start at run time have larger problems:
 
-**Suggestions:** default `launcher.templateValues.pod.ephemeralStorage` to a few GiB (or document it prominently); give Connect an equivalent value rather than requiring a hand-written `defaultResourceJobBase`; add a "GKE Autopilot" README section covering requests (Autopilot bills by them and forces limits = requests).
+- Workbench session pods get 1Gi of ephemeral storage. The launcher profile sets CPU and memory only. A session-init container copies the IDE into local storage. A Positron session went over 1Gi before it opened, and Workbench showed it as Finished. An RStudio session started, and then Autopilot stopped it (exit code 137). Users cannot change ephemeral storage in the New Session dialog.
+- Connect content pods also get 1Gi. Connect copies its runtime into an `emptyDir` volume, which uses the same space. The pods get no CPU or memory requests unless `Scheduler.*` is set.
 
-Workarounds: `launcher.templateValues.pod.ephemeralStorage` in [`values/workbench.yaml`](values/workbench.yaml); `defaultResourceJobBase` and `config.Scheduler` in [`values/connect.yaml`](values/connect.yaml).
+We suggest a default of a few GiB for `launcher.templateValues.pod.ephemeralStorage`, or a clear note in the README. We also suggest a simple Connect value for this, so that users do not have to write a `defaultResourceJobBase` by hand. A "GKE Autopilot" section in the README can explain that Autopilot bills by requests and sets limits equal to requests.
 
-### 3. Default images vs. Package Manager binaries (seen live)
+Workarounds: `launcher.templateValues.pod.ephemeralStorage` in [`values/workbench.yaml`](values/workbench.yaml), and `defaultResourceJobBase` and `config.Scheduler` in [`values/connect.yaml`](values/connect.yaml).
 
-`posit/workbench-session` and `posit/connect-content` come in three variants: no suffix, `-min`, and `-std`. The no-suffix tag (also what the Workbench chart's default computes to) has ~257 system packages and **no `libuv`**. Package Manager's Linux binary of the R package `fs` needs `libuv.so.1` at load time, so it installs and then fails: `error testing if 'fs' can be loaded … libuv.so.1: cannot open shared object file` (Connect: `r-missing-system-library`). `fs` is a dependency of `sass` → `bslib` → `shiny`, so this breaks Shiny apps. The `-std` variant (~738 packages, ~1.6 GB vs 0.7 GB compressed) has it.
+### 3. The default images do not have all libraries that Package Manager binaries need
 
-**Suggestions:** include the runtime libraries that common PM binaries link against in the default variant, or make the charts default to `-std`; document what each variant is for.
+The images `posit/workbench-session` and `posit/connect-content` come in three variants: no suffix, `-min`, and `-std`. The Workbench chart uses the no-suffix variant by default. That variant has about 257 system packages and does not have `libuv`.
+
+Package Manager serves a Linux binary of the R package `fs`. This binary needs `libuv.so.1` when R loads it. The package installs, and then it fails with `error testing if 'fs' can be loaded … libuv.so.1: cannot open shared object file`. Connect shows the error `r-missing-system-library`. Shiny needs `fs` (through `sass` and `bslib`), so Shiny apps fail. The `-std` variant has `libuv`. It has about 738 packages and is about 1.6 GB compressed, compared with 0.7 GB.
+
+We suggest one of two changes. Add the libraries that common Package Manager binaries need to the default variant, or use `-std` as the default in the charts. Please also document what each variant is for.
 
 Workaround: the `-std` tags in [`values/workbench.yaml`](values/workbench.yaml) and [`values/connect.yaml`](values/connect.yaml).
 
-### 4. Labels on session and content pods (seen live)
+### 4. Labels on session and content pods
 
-`pod.labels` only reaches the server pod. Workbench session pods (`launcher.templateValues.pod.labels`, default `{}`) and Connect content pods (`backends.kubernetes.defaultResourceJobBase`) get none. Many platforms enforce required labels (cost center, team, app ID) with admission policy; then every session launch and content run is rejected, with errors far from the cause.
+The `pod.labels` value puts labels on the server pod only. Workbench session pods get none (`launcher.templateValues.pod.labels` is `{}` by default). Connect content pods also get none (`backends.kubernetes.defaultResourceJobBase`).
 
-**Suggestion:** a chart-wide `commonLabels` (or `global.labels`) applied to every rendered object **and** merged into the session and content templates. Document which pods `pod.labels` covers.
+Many platforms require labels such as cost center, team, or app ID on every pod. An admission policy (a rule that the cluster checks before it starts a pod) rejects pods without them. With such a policy, every session and every content run fails. The error does not point to the cause.
+
+We suggest one chart-wide value, for example `commonLabels` or `global.labels`. The chart puts these labels on every object that it creates, and also on the session and content pod templates. Please also document which pods `pod.labels` covers.
 
 Workaround: the `labels` blocks in all three values files.
 
-### 5. `helm template` (Argo CD, Flux) and generated keys (from rendering)
+### 5. `helm template` (Argo CD, Flux) and the generated keys
 
-Workbench generates `secure-cookie-key` (`uuidv4`) and `launcher.pem` (`genPrivateKey`) when no value or `existingSecret` is given, and uses `lookup` to reuse the existing Secret on upgrade. Under `helm template`, `lookup` returns nothing, so **new keys are generated on every render**: two offline renders gave two different cookie keys. Under Argo CD that rotates the keys on every sync, logging everyone out and breaking running sessions. With both `existingSecret`s set, the render contains no key data. Only the Workbench chart uses `lookup`.
+If you do not give Workbench a `secure-cookie-key` and a `launcher.pem`, the chart generates them. On an upgrade, it uses the Helm `lookup` function to read the existing keys from the cluster. Argo CD and Flux run `helm template`, which cannot read the cluster, so `lookup` returns nothing. The chart then makes new keys on every render. We rendered the chart twice offline and got two different cookie keys.
 
-**Suggestions:** a README section "Deploying with Argo CD / Flux / helm template" stating that `secureCookieKey.existingSecret` and `launcherPem.existingSecret` are **required**; optionally warn in NOTES (or `fail`) when `lookup` can't reach a cluster and the values would be generated.
+With Argo CD, this means new keys on every sync. All users are logged out, and running sessions stop working. If you set `existingSecret` for both keys, the output has no key data. Only the Workbench chart uses `lookup`.
+
+We suggest a README section about Argo CD, Flux, and `helm template`. It must say that `secureCookieKey.existingSecret` and `launcherPem.existingSecret` are required. The chart can also show a warning, or stop, when `lookup` cannot read the cluster and no `existingSecret` is set.
 
 Workaround: `existingSecret` for both keys in [`values/workbench.yaml`](values/workbench.yaml).
 
-### 6. Node consolidation on Autopilot (seen live)
+### 6. Node consolidation on Autopilot
 
-Autopilot's cluster autoscaler removed a node and moved the Workbench and Connect server pods to another one, interrupting users. Nothing in the charts protects them (no PodDisruptionBudget, no annotation), and session / content pods are exposed the same way: a moved session pod ends the user's session. A Workbench server restart also breaks session launches and project switches already in progress.
+Node consolidation is when Autopilot moves pods off a node so that it can remove the node. During our test, Autopilot removed a node and moved the Workbench and Connect server pods. Users lost their connection. The charts do not protect these pods, because they set no PodDisruptionBudget and no annotation. A PodDisruptionBudget is a rule that limits how many pods of a workload can stop at the same time.
 
-On Autopilot, `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` makes a pod an *extended duration* pod: no eviction for scale-down or node auto-upgrades for at least 7 days (not protected from preemption, maintenance, node repair or OOM; at most 50 such workloads per cluster), at no extra cost. Connect's `Kubernetes.RenderedContentAnnotation` can apply it to rendered content only, which the docs recommend over interactive content.
+Session and content pods have the same problem. When Autopilot moves a session pod, the user's session ends. When the Workbench server restarts, session starts and project changes that are in progress fail.
 
-**Suggestion:** an "Autopilot" section in each README covering this, plus the PodDisruptionBudget option (`podDisruptionBudget` exists in all three charts) for platforms that forbid the annotation.
+On Autopilot, the annotation `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` protects a pod from consolidation and from node upgrades for at least 7 days. It costs nothing extra. It does not protect against preemption, maintenance, node repair, or out-of-memory events, and a cluster can have at most 50 such workloads. In Connect, `Kubernetes.RenderedContentAnnotation` puts the annotation on rendered content only. The docs recommend this over protecting interactive content.
 
-Workaround: the `safe-to-evict` annotations in all three values files. See [docs/autopilot-gotchas.md](docs/autopilot-gotchas.md) for alternatives.
+We suggest an "Autopilot" section in each README that explains this. It can also describe the `podDisruptionBudget` value, which all three charts have, for platforms that do not allow the annotation.
 
-### 7. Shared storage in session pods (seen live)
+Workaround: the `safe-to-evict` annotations in all three values files. For other options, see [docs/autopilot-gotchas.md](docs/autopilot-gotchas.md).
 
-The Workbench chart adds the home volume to `launcher-mounts` automatically, but never the shared-storage volume, which it mounts only into the server at `/var/lib/rstudio-server`. In every RStudio session: `system error 13 (Permission denied) [path: /var/lib/rstudio-server/shared-storage/sessions/rstudio]`, and features such as *New Project* failed quietly. Posit's Job Launcher docs recommend mounting the shared storage path into session containers at the same path ("Failure to do so could cause subtle, unintended issues").
+### 7. Shared storage in session pods
 
-**Suggestion:** when `sharedStorage.mount` is true, append a `launcher-mounts` entry for it, the way the home mount is appended.
+The Workbench chart adds the home volume to `launcher-mounts`, so session pods get it. The chart does not do this for the shared storage volume, which it mounts into the server only, at `/var/lib/rstudio-server`. Every RStudio session logged `system error 13 (Permission denied) [path: /var/lib/rstudio-server/shared-storage/sessions/rstudio]`. Features such as New Project failed without a clear error.
+
+The Posit Job Launcher docs say to mount the shared storage path into session containers at the same path. They also say: "Failure to do so could cause subtle, unintended issues."
+
+We suggest that the chart adds a `launcher-mounts` entry for shared storage when `sharedStorage.mount` is true, in the same way that it adds the home volume.
 
 Workaround: `config.serverDcf.launcher-mounts` in [`values/workbench.yaml`](values/workbench.yaml).
 
-### 8. `extensions.autoUpdate` in the default settings (from review)
+### 8. `extensions.autoUpdate` in the default settings
 
-The chart's default `vscode-user-settings.json` and `positron-user-settings.json` set `"extensions.autoUpdate": false`. Since Code OSS 1.130 the setting is a string enum; per the Workbench 2026.09.0 upgrade notes a boolean "will silently stop applying", falling back to `"on"`.
+The chart's default `vscode-user-settings.json` and `positron-user-settings.json` set `"extensions.autoUpdate": false`. Since Code OSS 1.130, this setting takes a string, not a true or false value. The Workbench 2026.09.0 upgrade notes say that a true or false value "will silently stop applying", and that the setting then falls back to `"on"`.
 
-**Suggestion:** change the chart defaults to `"off"`.
+We suggest that you change the chart defaults to `"off"`.
 
-### 9. Gateway API support (seen live, via `extraObjects`)
+### 9. Gateway API support
 
-All three charts default `ingress.enabled: false`, which is right for Gateway API users. But `HTTPRoute`, `GCPBackendPolicy` and `HealthCheckPolicy` have to be hand-written in `extraObjects`, with the Service name hard-coded from the release name. Getting the Service name or health-check path wrong gives silent 502s.
+All three charts set `ingress.enabled: false` by default, which suits Gateway API users. But you must write the `HTTPRoute`, `GCPBackendPolicy`, and `HealthCheckPolicy` objects yourself in `extraObjects`. You must also type the Service name, which depends on the release name. If the Service name or the health check path is wrong, the load balancer returns 502 errors without a clear cause.
 
-**Suggestion:** an `httpRoute` values block that renders an `HTTPRoute` for the chart's own Service (`parentRefs`, `hostnames`, `filters`), and optionally GKE `GCPBackendPolicy` / `HealthCheckPolicy` with the right path per product: `/health-check` for Workbench (which also needs `server-health-check-enabled=1`), `/__ping__` for Connect, `/__cluster-health__` for PM.
+We suggest a values block that creates an `HTTPRoute` for the chart's own Service, with `parentRefs`, `hostnames`, and `filters`. As an option, the chart can also create the GKE `GCPBackendPolicy` and `HealthCheckPolicy`, with the correct health check path for each product:
 
-Workaround: `extraObjects` in all three values files.
+- Workbench: `/health-check`. Workbench also needs `server-health-check-enabled=1`.
+- Connect: `/__ping__`.
+- Package Manager: `/__cluster-health__`.
 
-### 10. `null` renders as `key=<nil>` (from rendering)
+Pull request [rstudio/helm#865](https://github.com/rstudio/helm/pull/865) ("Gateway api resources", open on 2026-11-18) adds this. It adds a `gatewayApi` block (`enabled`, `parentRefs`, `hosts`, `annotations`, `labels`) that is off by default. It also adds `templates/httproute.yaml` to all three charts, with examples for AWS and kgateway. After a release, this block replaces the `HTTPRoute` that we wrote by hand. For example, for Workbench:
 
-Helm only drops a `null` for keys the chart has a default for. In free-form config maps like `config.server."rserver.conf"`, the `null` survives and the `rstudio-library` ini helper writes the literal `key=<nil>`. For Connect's gcfg, a `null` section renders an empty section (harmless).
+```yaml
+gatewayApi:
+  enabled: true
+  parentRefs:
+    - name: shared-gateway
+      namespace: gateway-infra
+  hosts:
+    - host: workbench.posit.internal
+      paths: ["/"]
+```
 
-**Suggestion:** skip `nil` values in `rstudio-library`'s config rendering, so a layered values file (base + environment overlay, a common GitOps pattern) can remove a setting.
+The pull request creates `HTTPRoute` objects only. On GKE, you still need `GCPBackendPolicy` (a 3600-second timeout and session affinity) and `HealthCheckPolicy` (the health check path) in `extraObjects`. Without them, the default backend timeout ends WebSockets early. Also, the load balancer checks `/` on Workbench, gets a redirect (302), and marks Workbench as unhealthy. We suggest that the pull request, or a later one, adds the GKE policies as an option. At a minimum, it can add a GKE example next to the AWS and kgateway examples.
 
-### 11. Google-managed Prometheus (from review)
+Workaround: `extraObjects` in all three values files. No released chart has `gatewayApi` yet.
 
-The charts offer `serviceMonitor` (Prometheus Operator) and `prometheus.io/*` annotations. GKE Autopilot runs Google-managed Prometheus, which uses its own `PodMonitoring` resource and ignores the annotations, so metrics aren't collected.
+### 10. `null` becomes `key=<nil>`
 
-**Suggestion:** a `podMonitoring.enabled` option rendering `PodMonitoring` for the metrics port (Workbench 8989, Connect 3232, PM 2112).
+In a values file, `null` usually removes a setting. Helm removes it only when the chart has a default for that key. In free-form configuration such as `config.server."rserver.conf"`, the `null` stays. The `rstudio-library` helper then writes the text `key=<nil>` into the file. For the Connect configuration file, a `null` section becomes an empty section, which does no harm.
 
-### 12. Secrets from mounted files (from review)
+We suggest that `rstudio-library` skips `nil` values when it writes configuration files. Then a second values file (for example, one for each environment, which is common with GitOps) can remove a setting.
 
-Platforms using the Secrets Store CSI driver may prefer mounting secrets over syncing them into Kubernetes Secrets. Licenses can already be mount-only (disable `license.file.secret`, add a volume, set `*_LICENSE_FILE_PATH`), but that's undocumented. Workbench's `secureCookieKey`, `launcherPem` and `config.database.conf` are mounted as Secret volumes, so they need native Secrets. (GKE's managed Secret Manager add-on only mounts; Secret Manager's separate sync feature creates native Secrets.) Workbench's `WORKBENCH_POSTGRES_PASSWORD_FILE` already lets the DB password come from a file.
+### 11. Google-managed Prometheus
 
-**Suggestion:** for each secret input, also accept "already mounted at path X", and document the mount-only license pattern.
+The charts support `serviceMonitor` (for the Prometheus Operator) and `prometheus.io/*` annotations. GKE Autopilot uses Google-managed Prometheus instead. It reads its own `PodMonitoring` objects and ignores the annotations, so it collects no metrics from the products.
 
-### 13. PM ownership on new NFS shares (from review)
+We suggest a `podMonitoring.enabled` option that creates a `PodMonitoring` object for the metrics port: Workbench 8989, Connect 3232, Package Manager 2112.
 
-PM runs as uid 999 and NFS ignores `fsGroup`, so a fresh share owned by root isn't writable. The chart's fix is a `post-upgrade` chown Job, which doesn't run on first install (and becomes a PostSync hook under Argo CD).
+### 12. Secrets from mounted files
 
-**Suggestion:** an opt-in built-in init container that chowns the data directory before PM starts, as root without privileges (allowed on Autopilot).
+Some platforms use the Secrets Store CSI driver to mount secrets as files. They do not want to copy the secrets into Kubernetes Secrets. You can already mount the license files this way, but the docs do not explain how: turn off `license.file.secret`, add a volume, and set `*_LICENSE_FILE_PATH`.
+
+Workbench mounts `secureCookieKey`, `launcherPem`, and `config.database.conf` from Kubernetes Secrets, so these must be real Secrets. GKE's Secret Manager add-on only mounts files. A separate Secret Manager feature can copy secrets into Kubernetes Secrets. Workbench already supports `WORKBENCH_POSTGRES_PASSWORD_FILE` for the database password.
+
+We suggest that each secret value also accepts a path to a file that is already mounted. Please also document how to mount the license files.
+
+### 13. Package Manager and new NFS shares
+
+Package Manager runs as user ID 999. NFS ignores the Kubernetes `fsGroup` setting, so Package Manager cannot write to a new share that root owns. The chart fixes ownership with a `post-upgrade` Job. This Job does not run at first install. With Argo CD, it runs as a PostSync hook.
+
+We suggest an optional init container (a container that runs before the main one) that changes the owner of the data folder before Package Manager starts. It runs as root, but without extra privileges, which Autopilot allows.
 
 Workaround: `initContainers` in [`values/package-manager.yaml`](values/package-manager.yaml).
 
-### 14. `enableSandboxing: true` default (from review)
+### 14. `enableSandboxing: true` by default
 
-With sandboxing on (the default), PM's pod gets `seccompProfile: Unconfined`, which Autopilot doesn't allow. On GKE nodes PM also logs "User namespaces are not supported on this system so Git builds will be run without process isolation/sandboxing", so the setting blocks Autopilot without giving isolation there.
+Sandboxing is on by default. It gives the Package Manager pod `seccompProfile: Unconfined`, which Autopilot does not allow. Sandboxing only affects builds from Git sources. On GKE nodes, Package Manager also logs "User namespaces are not supported on this system so Git builds will be run without process isolation/sandboxing". So on GKE the setting blocks Autopilot and gives no isolation.
 
-**Suggestion:** document that it only matters for Git builds and must be `false` on Autopilot; consider defaulting to `false`.
+We suggest a note that `enableSandboxing` must be `false` on Autopilot. Please also think about `false` as the default.
 
-### 15. GKE docs (from review)
+### 15. GKE docs
 
-The GKE examples use the classic `gce` Ingress with `BackendConfig` `timeoutSec: 60`. On Google load balancers the backend timeout caps the **lifetime of a WebSocket**, so Shiny apps and Workbench sessions drop every 60 seconds. There's also no GKE reference architecture (AWS and Azure only).
+The GKE examples use the older `gce` Ingress with `BackendConfig` `timeoutSec: 60`. On Google load balancers, this timeout is the longest time that a WebSocket can stay open. Shiny apps and Workbench sessions lose their connection every 60 seconds. Posit also has no GKE reference architecture, only AWS and Azure.
 
-**Suggestions:** Gateway API examples (external `gke-l7-global-external-managed` and internal `gke-l7-rilb`) with `timeoutSec: 3600`, session affinity and the right health checks; raise the classic example's timeout; a GKE Autopilot page covering items 1, 2, 3, 6 and 14.
+We suggest:
 
-### 16. Chart distribution as OCI (from review)
+- Gateway API examples for an external load balancer (`gke-l7-global-external-managed`) and an internal one (`gke-l7-rilb`), with `timeoutSec: 3600`, session affinity, and the correct health checks.
+- A longer timeout in the current Ingress example.
+- A GKE Autopilot page that covers items 1, 2, 3, 6, and 14.
 
-Charts come from the classic repo `https://helm.rstudio.com`. If Posit doesn't already publish OCI artifacts, doing so (and documenting `helm pull` / `helm push oci://…`) would simplify mirroring into Artifact Registry or Harbor.
+### 16. Charts as OCI artifacts
+
+You get the charts from the repository `https://helm.rstudio.com`. Many teams copy charts into a private registry such as Artifact Registry or Harbor. OCI artifacts make this easier. If Posit does not publish them yet, we suggest that it does. Please also document `helm pull` and `helm push oci://…`.
