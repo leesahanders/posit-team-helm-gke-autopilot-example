@@ -190,3 +190,42 @@ We suggest:
 ### 16. Charts as OCI artifacts
 
 You get the charts from the repository `https://helm.rstudio.com`. Many teams copy charts into a private registry such as Artifact Registry or Harbor. OCI artifacts make this easier. If Posit does not publish them yet, we suggest that it does. Please also document `helm pull` and `helm push oci://…`.
+
+## Related issues and pull requests in rstudio/helm
+
+We searched the issues and pull requests in [rstudio/helm](https://github.com/rstudio/helm) on 2026-11-18. This section links the ones that match the items above, and open bugs that you can run into with a setup like this one. Check the links for the current state.
+
+### Items above that already have issues or pull requests
+
+| Item | Related | State on 2026-11-18 | Notes |
+|---|---|---|---|
+| 2. Resources on Autopilot | [#698](https://github.com/rstudio/helm/pull/698), [#701](https://github.com/rstudio/helm/pull/701) | Merged | These added `launcher.templateValues.pod.ephemeralStorage`, the value that we use. Its default is still empty. |
+| 2. Resources on Autopilot | [#306](https://github.com/rstudio/helm/issues/306) "Connect: allow specifying resources in templates" | Open | A policy on AKS rejected content pods without resources, which is the same problem in another cloud. A maintainer points to `Scheduler.*`, which is what we use. |
+| 2 and 4. Content pod settings | [#752](https://github.com/rstudio/helm/issues/752) | Open | The Helm docs recommend `job-json-overrides` for Connect jobs. Connect ignores it when templates are on, which is the default. Use `defaultResourceJobBase`. |
+| 4. Labels on content pods | [#720](https://github.com/rstudio/helm/issues/720) "What is the correct way to modify the pod spec for Connect" | Open | The same confusion about which value reaches which pod. |
+| 6. Node consolidation | [#716](https://github.com/rstudio/helm/issues/716) "document content pod anti-affinity recommendations" | Open | Spreads content pods, so that memory pressure on one node evicts fewer of them. |
+| 6. Node consolidation | [#378](https://github.com/rstudio/helm/pull/378), [#412](https://github.com/rstudio/helm/pull/412) | Merged | These added `podDisruptionBudget` and `terminationGracePeriodSeconds`, the alternatives to `safe-to-evict`. |
+| 7. Shared storage in session pods | [#162](https://github.com/rstudio/helm/issues/162) "Make `launcher-mounts` append instead of replace" | Open since 2022 | A maintainer says that the team operator can fix it. In chart 0.22.7, our list of mounts did keep the chart's home mount. |
+| 8. Default settings files | [#813](https://github.com/rstudio/helm/issues/813), [#390](https://github.com/rstudio/helm/issues/390) | Closed, open | Earlier problems with the default `positron-user-settings.json` (invalid JSON) and `rstudio-prefs.json`. We found no issue about `extensions.autoUpdate`. |
+| 9. Gateway API | [#865](https://github.com/rstudio/helm/pull/865) | Open | See item 9. |
+| 9. Gateway API | [#52](https://github.com/rstudio/helm/issues/52) "Create ingress examples" | Open since 2021 | Ingress examples in general. |
+| 9. Health checks | [#959](https://github.com/rstudio/helm/pull/959) | Merged | The Package Manager readiness probe now uses `/__cluster-health__`. Our `HealthCheckPolicy` uses the same path. |
+| 10. `null` values and configuration files | [#960](https://github.com/rstudio/helm/pull/960), [#961](https://github.com/rstudio/helm/pull/961) | Open | These change how `rstudio-library` writes ini files and lists. Check whether they also skip `null`. |
+| 10. Configuration files | [#93](https://github.com/rstudio/helm/issues/93) "allow unsetting `RPackageRepository` defaults" | Closed | An earlier case of "I cannot remove a default". |
+| 12. Secrets | [#736](https://github.com/rstudio/helm/pull/736), [#760](https://github.com/rstudio/helm/pull/760), [#535](https://github.com/rstudio/helm/pull/535) | Merged, merged, closed | More Workbench values can come from existing Secrets. None of these accept a mounted file. |
+| 13. Ownership on NFS | [#148](https://github.com/rstudio/helm/issues/148) "EFS shared storage and chown" | Open | On NFS that blocks root, a `chown` at startup fails. Filestore allows root by default, so we did not see it. |
+| 13. Ownership on NFS | [#558](https://github.com/rstudio/helm/pull/558), [#563](https://github.com/rstudio/helm/pull/563) | Merged | These set `fsGroup: 999` for Package Manager. NFS ignores `fsGroup`, so you still need the init container. |
+
+We found no issue or pull request for items 1, 3, 5, 11, 14, 15, and 16.
+
+### Open bugs that you can run into
+
+We did not hit these, but they apply to a setup like this one:
+
+- [#908](https://github.com/rstudio/helm/issues/908): `launcher.templateValues.pod.defaultSecurityContext` writes nested fields, such as `seccompProfile`, as invalid YAML, and Kubernetes rejects the session Job. This matters if your platform requires the restricted Pod Security Standard.
+- [#907](https://github.com/rstudio/helm/issues/907): `launcher.templateValues.pod.securityContext` does not reach session pods unless the session has supplemental group IDs. Hardening settings can go missing without an error.
+- [#942](https://github.com/rstudio/helm/issues/942): with more than one Kubernetes Launcher cluster, the extra clusters ignore `launcher.templateValues`. Our session settings (ephemeral storage, labels, `safe-to-evict`) then do not reach their pods.
+- [#944](https://github.com/rstudio/helm/issues/944): the chart sorts the sections of files such as `profiles` and `launcher.kubernetes.profiles.conf` by name, and in these files the order matters. If you add group or user sections (for example, for enforced settings or session sizes), the wrong section can win. Pull request [#961](https://github.com/rstudio/helm/pull/961) fixes this.
+- [#948](https://github.com/rstudio/helm/issues/948): the chart writes all `config.session` files as ini files, also the ones that use another format, such as `r-versions`.
+- [#861](https://github.com/rstudio/helm/issues/861): `suppressStdinAnnotation` has no effect.
+- [#308](https://github.com/rstudio/helm/issues/308) (closed): a policy that requires a read-only root file system rejected Connect content pods on AKS. A similar policy on your platform can reject content or session pods.
