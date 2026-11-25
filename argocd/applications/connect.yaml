@@ -1,0 +1,43 @@
+# Argo CD Application for Posit connect: Posit's Helm chart, with the values file from your git repository.
+#
+# Replace the two <...> values. If you copy Posit's charts into your own registry (for example
+# Artifact Registry), change the first source as shown in the comments.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: posit-connect
+  namespace: argocd
+  annotations:
+    # Sync order when an app-of-apps (applications/root.yaml) manages these Applications:
+    # Package Manager (0), then Connect (1), then Workbench (2).
+    argocd.argoproj.io/sync-wave: "1"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io   # deleting the Application deletes its resources
+spec:
+  project: default
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: posit
+  sources:
+    # Source 1: Posit's chart. The chart version also sets the product version.
+    - repoURL: https://helm.rstudio.com
+      chart: rstudio-connect
+      targetRevision: 0.21.4
+      # From your own OCI registry instead:
+      #   repoURL: us-docker.pkg.dev/<project>/<repository>    (no oci:// prefix in Argo CD)
+      helm:
+        # Keep this name. The Service names in the values files come from it.
+        releaseName: posit-connect
+        valueFiles:
+          - $values/values/connect.yaml
+    # Source 2: your git repository with the values files (a copy of values/ from this repository,
+    # with each ${...} placeholder replaced by your value).
+    - repoURL: <https://git.example.com/your-org/posit-team-config.git>
+      targetRevision: main
+      ref: values
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=false     # the namespace and Secrets exist first (see argocd/README.md)

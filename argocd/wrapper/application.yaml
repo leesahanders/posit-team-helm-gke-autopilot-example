@@ -1,0 +1,30 @@
+# Argo CD Application for the optional wrapper chart: one Application for all three products.
+# Use this INSTEAD OF argocd/applications/ (not both). Replace the <...> values.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: posit-team
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: posit
+  source:
+    # The wrapper chart in your git repository. Argo CD downloads its dependencies (the Posit charts).
+    repoURL: <https://git.example.com/your-org/posit-team-config.git>
+    targetRevision: main
+    path: argocd/wrapper
+    helm:
+      # Any name works: fullnameOverride in values.yaml keeps the object names fixed.
+      releaseName: posit-team
+      valueFiles:
+        - values.yaml
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=false

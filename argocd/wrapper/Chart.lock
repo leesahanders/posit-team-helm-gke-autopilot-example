@@ -1,0 +1,12 @@
+dependencies:
+- name: rstudio-pm
+  repository: https://helm.rstudio.com
+  version: 0.20.7
+- name: rstudio-connect
+  repository: https://helm.rstudio.com
+  version: 0.21.4
+- name: rstudio-workbench
+  repository: https://helm.rstudio.com
+  version: 0.22.7
+digest: sha256:b09e2809e9437bca175af9fddf8388994e9f16a7336dff11651dba25b2dd59c3
+generated: "2026-11-25T08:48:18.036404008-07:00"

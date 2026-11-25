@@ -1,0 +1,19 @@
+# Optional wrapper chart: one chart that installs all three Posit charts as dependencies, and adds
+# the objects that the Posit charts don't create (HTTPRoutes, GKE policies, a service account).
+# The product settings stay the same as in ../../values/. See argocd/README.md.
+apiVersion: v2
+name: posit-team
+description: Posit Workbench, Connect, and Package Manager on GKE, with Gateway API routes
+type: application
+version: 0.1.0
+dependencies:
+  # From your own registry instead: repository: oci://us-docker.pkg.dev/<project>/<repository>
+  - name: rstudio-pm
+    version: 0.20.7
+    repository: https://helm.rstudio.com
+  - name: rstudio-connect
+    version: 0.21.4
+    repository: https://helm.rstudio.com
+  - name: rstudio-workbench
+    version: 0.22.7
+    repository: https://helm.rstudio.com

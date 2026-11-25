@@ -1,0 +1,488 @@
+# Values for the optional wrapper chart (argocd/wrapper). Generated from ../../values/*.yaml:
+# each product's settings sit under its chart name, without the extraObjects section, because the
+# wrapper's templates/ create those objects. Keep this file in step with ../../values/.
+# ${VARIABLES}: fill them in (scripts/argocd.sh renders them for the test).
+
+# --- Objects that the wrapper creates (templates/) -------------------------------------------------
+# The shared Gateway that the routes attach to (created by the platform team, or k8s/gateway.yaml.tpl).
+gateway:
+  name: ${GW_NAME}
+  namespace: ${GW_NAMESPACE}
+
+# One HTTPRoute, HealthCheckPolicy, and (if backendPolicy) GCPBackendPolicy per entry.
+# service: the Service that the product's chart creates (fixed by fullnameOverride below).
+routes:
+  workbench:
+    host: ${WB_HOST}
+    service: posit-workbench-rstudio-workbench
+    healthCheckPath: /health-check        # needs server-health-check-enabled=1 (set below)
+    backendPolicy: true                   # long timeout + session affinity: sessions use WebSockets
+  connect:
+    host: ${CONNECT_HOST}
+    service: posit-connect-rstudio-connect
+    healthCheckPath: /__ping__
+    backendPolicy: true                   # Shiny apps use WebSockets
+  packagemanager:
+    host: ${PM_HOST}
+    service: posit-pm-rstudio-pm
+    healthCheckPath: /__cluster-health__
+    backendPolicy: false
+
+# Backend timeout in seconds. On Google load balancers this is the longest time a WebSocket stays open.
+backendTimeoutSec: 3600
+
+# The service account for Connect content pods (used in rstudio-connect.backends...serviceAccountName).
+connectContentServiceAccount: posit-connect-content
+
+# ==================================================================================================
+# rstudio-pm: the settings from ../../values/package-manager.yaml
+# ==================================================================================================
+rstudio-pm:
+  # Keeps the names the same as in a plain install (release "posit-pm"), so that the
+  # Service, PVC, and claim names in these values stay correct.
+  fullnameOverride: posit-pm-rstudio-pm
+
+  # --- Image --------------------------------------------------------------------------------------
+  # Pinned to the chart's app version. To use a private registry (Artifact Registry, Harbor), change
+  # repository and add imagePullSecrets (not needed for Artifact Registry in the same project).
+  image:
+    repository: posit/package-manager
+    tag: "2026.10.0-ubuntu-24.04"
+
+  license:
+    file:
+      secret: posit-licenses
+      secretKey: pm.lic
+
+  # --- Autopilot ----------------------------------------------------------------------------------
+  # Sandboxing (only used for building packages from Git sources) sets seccompProfile: Unconfined,
+  # which Autopilot does not allow. If you need Git builds, set config.Git.AllowUnsandboxedGitBuilds.
+  enableSandboxing: false
+
+  # Autopilot gives a pod with no requests 500m CPU / 2Gi / 1Gi ephemeral storage, and forces
+  # limits = requests (no bursting). The first PyPI sync writes a file of 1.3 GB or more to /tmp (local disk).
+  # Server.TempDir cannot be on the shared volume. With the default, Autopilot stops the pod again and again.
+  # CPU/memory: Posit's minimum is 2 cores / 4 GB, recommended 4 cores / 16 GB.
+  resources:
+    requests:
+      enabled: true
+      cpu: "2"
+      memory: 8Gi
+      ephemeralStorage: 10Gi
+    limits:
+      enabled: true
+      cpu: "2"
+      memory: 8Gi
+      ephemeralStorage: 10Gi
+
+  pod:
+    # Stops Autopilot's node consolidation from moving the pod (on Autopilot: protected from scale-down
+    # and node auto-upgrades for at least 7 days). See docs/autopilot-gotchas.md if your platform forbids it.
+    annotations:
+      cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+    # Example governance labels. Replace with your organization's, or delete.
+    labels:
+      team: example-data-science-team
+      cost-center: "0000"
+    env:
+      - name: PACKAGEMANAGER_POSTGRES_PASSWORD
+        valueFrom: { secretKeyRef: { name: posit-db, key: password-pm } }
+
+  # Spread replicas across nodes (matters once you run more than 1).
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: kubernetes.io/hostname
+      whenUnsatisfiable: DoNotSchedule
+      labelSelector:
+        matchLabels:
+          app.kubernetes.io/name: rstudio-pm
+
+  # --- Storage ------------------------------------------------------------------------------------
+  # Filestore (NFS, ReadWriteMany), bound to the static PersistentVolume posit-pm from k8s/storage.yaml.tpl.
+  # Posit recommends at least 500 GB for production (Bioconductor alone can be 220 GB per release).
+  sharedStorage:
+    create: true
+    mount: true
+    storageClassName: posit-nfs-static
+    volumeName: posit-pm
+    requests:
+      storage: 100Gi
+
+  # Package Manager runs as uid 999, and NFS ignores the Kubernetes fsGroup. A new share that root owns is not
+  # writable. This makes it writable before PM starts. Root, but not privileged (allowed on Autopilot).
+  initContainers:
+    - name: fix-share-ownership
+      image: busybox:1.36
+      command: ["sh", "-c", "chown 999:999 /var/lib/rstudio-pm && chmod 0775 /var/lib/rstudio-pm"]
+      securityContext:
+        runAsUser: 0
+        runAsNonRoot: false
+      resources:
+        requests: { cpu: 100m, memory: 64Mi }
+        limits: { cpu: 100m, memory: 64Mi }
+      volumeMounts:
+        - name: rstudio-pm-data
+          mountPath: /var/lib/rstudio-pm
+
+  # --- Package Manager configuration (rstudio-pm.gcfg) ---------------------------------------------
+  config:
+    Server:
+      Address: "http://${PM_HOST}"          # with HTTPS at the Gateway: https://, plus HTTP.ForceSecure / HTTP.NoWarning
+    Database:
+      Provider: postgres
+    Postgres:
+      URL: "postgres://${DB_USER}@${SQL_IP}:5432/packagemanager?sslmode=require"
+    # Repos created automatically on first startup (PM 2026.08+), no rspm commands needed.
+    Repos:
+      CRAN: cran
+      PyPI: pypi
+    # Optional: serve only releases at least 3 days old, so a compromised new release reaches users
+    # later. It is set per source, for every repo on that source. Vulnerability data has no delay, so with the
+    # blocklist rule from ./scripts/deploy.sh pm-policy a version reported vulnerable during the delay
+    # never appears. Delete these three blocks to serve releases immediately.
+    CRAN:
+      DelaySyncDuration: 3d
+    PyPI:
+      DelaySyncDuration: 3d
+    Bioconductor:
+      DelaySyncDuration: 3d
+
+# ==================================================================================================
+# rstudio-connect: the settings from ../../values/connect.yaml
+# ==================================================================================================
+rstudio-connect:
+  # Keeps the names the same as in a plain install (release "posit-connect"), so that the
+  # Service, PVC, and claim names in these values stay correct.
+  fullnameOverride: posit-connect-rstudio-connect
+
+  # --- Images -------------------------------------------------------------------------------------
+  # Three images: the server, an init container that delivers Connect's runtime to content pods
+  # (its tag must match the Connect version), and the content image (executionEnvironments below).
+  image:
+    repository: posit/connect
+    tag: "2026.10.0-ubuntu-24.04"
+
+  license:
+    file:
+      secret: posit-licenses
+      secretKey: connect.lic
+
+  pod:
+    # Stops Autopilot's node consolidation from moving the server (see docs/autopilot-gotchas.md).
+    annotations:
+      cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+    # Example governance labels. Replace with your organization's, or delete. (Content pods get theirs
+    # from defaultResourceJobBase below: pod.labels only reaches the server pod.)
+    labels:
+      team: example-data-science-team
+      cost-center: "0000"
+    env:
+      - name: CONNECT_POSTGRES_PASSWORD
+        valueFrom: { secretKeyRef: { name: posit-db, key: password-connect } }
+
+  # --- Content runs in its own Kubernetes pods (off-host execution) --------------------------------
+  # No privileged mode needed.
+  backends:
+    kubernetes:
+      enabled: true
+      defaultInitContainer:
+        repository: posit/connect-content-init
+        tag: "2026.10.0"
+      # Template for every content pod. The chart adds its init container and runtime volume to it.
+      defaultResourceJobBase:
+        apiVersion: batch/v1
+        kind: Job
+        spec:
+          template:
+            metadata:
+              labels:
+                team: example-data-science-team
+                cost-center: "0000"
+            spec:
+              # Dedicated service account (created by the wrapper: templates/serviceaccount.yaml). Bind GCP IAM to this one
+              # (Workload Identity), never to the namespace's default service account.
+              serviceAccountName: posit-connect-content
+              containers:
+                - name: connect-content
+                  # Autopilot's default is 1Gi ephemeral storage. Connect copies the R/Python/Quarto runtime
+                  # into an emptyDir, which uses the same space. CPU and memory come from config.Scheduler.
+                  resources:
+                    requests:
+                      ephemeral-storage: 10Gi
+                    limits:
+                      ephemeral-storage: 10Gi
+
+  # R / Python / Quarto available to content. Use the "-std" image variant: the default one lacks
+  # system libraries that Package Manager's Linux binaries need at load time (e.g. libuv.so.1 for the
+  # R package fs, which Shiny depends on). Paths checked inside this image.
+  executionEnvironments:
+    - name: posit/connect-content:R4.6.1-python3.15.1-ubuntu-24.04-std
+      title: "R 4.6.1 / Python 3.15.1"
+      description: "Default runtime"
+      matching: any
+      r:
+        installations:
+          - version: "4.6.1"
+            path: /opt/R/4.6.1/bin/R
+      python:
+        installations:
+          - version: "3.15.1"
+            path: /opt/python/3.15.1/bin/python3
+      # Without a quarto block, Connect refuses content that needs Quarto.
+      quarto:
+        installations:
+          - version: "1.10.19"
+            path: /opt/quarto/bin/quarto
+
+  # --- Storage ------------------------------------------------------------------------------------
+  # Filestore (NFS, ReadWriteMany), bound to the static PersistentVolume posit-connect.
+  sharedStorage:
+    create: true
+    mount: true
+    storageClassName: posit-nfs-static
+    volumeName: posit-connect
+    requests:
+      storage: 100Gi
+
+  # --- Connect configuration (rstudio-connect.gcfg) ------------------------------------------------
+  config:
+    Server:
+      Address: "http://${CONNECT_HOST}"     # with HTTPS at the Gateway: https://, plus HTTP.ForceSecure: true
+
+    # Test login: Connect's built-in accounts (the first account created becomes the admin).
+    # For SAML (e.g. Okta) with accounts and roles from groups, replace with:
+    #   Authentication:
+    #     Provider: saml
+    #   SAML:
+    #     IdPMetaDataURL: "https://<idp>/app/<app-id>/sso/saml/metadata"
+    #     IdPAttributeProfile: okta
+    #     GroupsAutoProvision: true
+    #   Authorization:
+    #     UserRoleGroupMapping: true
+    #     AdministratorRoleMapping: "<admins-group>"
+    #     PublisherRoleMapping: "<publishers-group>"
+    #     ViewerRoleMapping: "<viewers-group>"
+    Authentication:
+      Provider: password
+
+    Database:
+      Provider: Postgres
+    Postgres:
+      URL: "postgres://${DB_USER}@${SQL_IP}:5432/connect?sslmode=require"
+
+    # Point content at the in-cluster Package Manager (the chart's defaults point at the public one).
+    'RPackageRepository "CRAN"':
+      URL: "http://posit-pm-rstudio-pm.${NAMESPACE}.svc.cluster.local/cran/__linux__/noble/latest"
+    'RPackageRepository "RSPM"':
+      URL: "http://posit-pm-rstudio-pm.${NAMESPACE}.svc.cluster.local/cran/__linux__/noble/latest"
+    'PythonPackageRepository "PyPI"':
+      URL: "http://posit-pm-rstudio-pm.${NAMESPACE}.svc.cluster.local/pypi/latest/simple"
+
+    # CPU/memory for content pods. Without these, content gets Autopilot's 500m / 2Gi default.
+    # Defaults for each process, and maximums that publishers cannot go over. Autopilot sets limits = requests.
+    Scheduler:
+      CPURequest: 1
+      CPULimit: 1
+      MemoryRequest: 2G
+      MemoryLimit: 2G
+      MaxCPURequest: 4
+      MaxCPULimit: 4
+      MaxMemoryRequest: 16G
+      MaxMemoryLimit: 16G
+
+    # Protect only RENDERED content (reports, scheduled jobs) from node consolidation. On interactive
+    # content (Shiny), it stops the cluster from removing a node while someone has an app open.
+    Kubernetes:
+      RenderedContentAnnotation:
+        - cluster-autoscaler.kubernetes.io/safe-to-evict=false
+
+    # Connect ignores these chart defaults on Kubernetes ("ignored when Kubernetes.Enabled is enabled").
+    # The runtimes come from executionEnvironments, and the Python path is wrong for the image. Removed.
+    Python:
+      Executable: null
+    Quarto:
+      Executable: null
+    R:
+      VersionMatching: major-minor        # Posit's recommendation over the default "nearest"
+
+# ==================================================================================================
+# rstudio-workbench: the settings from ../../values/workbench.yaml
+# ==================================================================================================
+rstudio-workbench:
+  # Keeps the names the same as in a plain install (release "posit-workbench"), so that the
+  # Service, PVC, and claim names in these values stay correct.
+  fullnameOverride: posit-workbench-rstudio-workbench
+
+  # --- Images -------------------------------------------------------------------------------------
+  # Three images: the server, a session-init container that delivers the IDE components to session
+  # pods (its tag must match the Workbench version), and the session image (R/Python).
+  image:
+    repository: posit/workbench
+    tag: "2026.10.0-ubuntu-24.04"
+  components:
+    sessionInit:
+      image:
+        repository: posit/workbench-session-init
+        tag: "2026.10.0"
+  session:
+    image:
+      # The "-std" variant: the default one lacks system libraries that Package Manager's Linux
+      # binaries need at load time (e.g. libuv.so.1 for the R package fs, which Shiny depends on).
+      repository: posit/workbench-session
+      tag: "R4.6.1-python3.15.1-ubuntu-24.04-std"
+
+  license:
+    file:
+      secret: posit-licenses
+      secretKey: workbench.lic
+
+  # Keys that must stay the same across deploys. If left to the chart, it generates them, and with
+  # `helm template` (Argo CD, Flux) they change on every render: everyone is logged out.
+  secureCookieKey:
+    existingSecret: workbench-secure-cookie-key
+  launcherPem:
+    existingSecret: workbench-launcher-pem
+
+  # Test login: one local user "rstudio" (password in the Secret workbench-test-user, created by
+  # ./scripts/deploy.sh bootstrap). For SAML/OIDC, set userCreate: false and see config.server below.
+  userCreate: true
+  userPassword:
+    existingSecret: workbench-test-user
+
+  pod:
+    # Stops Autopilot's node consolidation from moving the server (see docs/autopilot-gotchas.md).
+    annotations:
+      cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+    # Example governance labels. Replace with your organization's, or delete. (Session pods get theirs
+    # from launcher.templateValues below: pod.labels only reaches the server pod.)
+    labels:
+      team: example-data-science-team
+      cost-center: "0000"
+
+  # --- Storage ------------------------------------------------------------------------------------
+  # Filestore (NFS, ReadWriteMany), bound to the static PersistentVolumes from k8s/storage.yaml.tpl.
+  # All users' home directories share the one home volume.
+  homeStorage:
+    create: true
+    mount: true
+    storageClassName: posit-nfs-static
+    volumeName: posit-workbench-home
+    requests:
+      storage: 128Gi
+  sharedStorage:
+    create: true
+    mount: true
+    storageClassName: posit-nfs-static
+    volumeName: posit-workbench-shared
+    requests:
+      storage: 10Gi
+
+  # --- Session pods -------------------------------------------------------------------------------
+  # Session pods are created at runtime by Workbench, so they need their own settings here.
+  launcher:
+    templateValues:
+      pod:
+        # A moved session pod kills the user's running session.
+        annotations:
+          cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+        # Autopilot's default is 1Gi ephemeral storage. The session-init container copies the IDE into
+        # the pod's local storage. Positron alone needs more than 1Gi, so sessions stopped before they opened.
+        # (CPU and memory come from the profile in config.profiles below. Users cannot change this value.)
+        ephemeralStorage:
+          request: 10Gi
+          limit: 10Gi
+        labels:
+          team: example-data-science-team
+          cost-center: "0000"
+
+  # --- Workbench configuration --------------------------------------------------------------------
+  config:
+    # Secret workbench-database holds database.conf (provider, connection-uri, password).
+    database:
+      conf:
+        existingSecret: workbench-database
+
+    server:
+      rserver.conf:
+        # Needed by the load balancer health check (HealthCheckPolicy below).
+        server-health-check-enabled: 1
+        # Package Manager integration for RStudio Pro: vulnerability info and package metadata in the
+        # Packages pane.
+        posit-package-manager-url: "http://posit-pm-rstudio-pm.${NAMESPACE}.svc.cluster.local"
+        # For SAML (e.g. Okta) with accounts created on first login, add:
+        #   auth-saml: 1
+        #   auth-saml-metadata-url: "https://<idp>/app/<app-id>/sso/saml/metadata"
+        #   auth-saml-sp-attribute-username: Username
+        #   auth-saml-sp-attribute-groups: groups
+        #   user-provisioning-enabled: 1
+        #   user-provisioning-register-on-first-login: 1
+        #   admin-enabled: 1
+        #   admin-group: "<admins-group>"
+        # With HTTPS at the Gateway, also: auth-cookies-force-secure: 1, www-same-site: lax,
+        # www-enable-origin-check: 1.
+
+      # Enforced settings for Positron and VS Code sessions: users cannot change them ("Managed by
+      # organization"). extensions.autoUpdate must be the string "off": a boolean is silently ignored
+      # since Code OSS 1.130. If you do not want enforced settings, remove these three entries.
+      positron-enforced-settings.json: |
+        {
+          "telemetry.telemetryLevel": "off",
+          "extensions.autoUpdate": "off",
+          "extensions.autoCheckUpdates": false,
+          "files.autoSave": "afterDelay"
+        }
+      vscode-enforced-settings.json: |
+        {
+          "telemetry.telemetryLevel": "off",
+          "extensions.autoUpdate": "off",
+          "extensions.autoCheckUpdates": false,
+          "files.autoSave": "afterDelay"
+        }
+      # /etc/rstudio/profiles: [*] = every user. Use [@group] or [user] sections for others. The chart
+      # mounts config.server files at /mnt/configmap/rstudio/.
+      profiles:
+        "*":
+          positron-enforced-settings: /mnt/configmap/rstudio/positron-enforced-settings.json
+          vscode-enforced-settings: /mnt/configmap/rstudio/vscode-enforced-settings.json
+
+    # The chart mounts home storage into session pods but not shared storage. Without this, every
+    # session logs "Permission denied" on /var/lib/rstudio-server/shared-storage and features such as
+    # New Project fail quietly. Posit's docs: mount shared storage into sessions at the same path.
+    serverDcf:
+      launcher-mounts:
+        - MountType: KubernetesPersistentVolumeClaim
+          ClaimName: posit-workbench-rstudio-workbench-shared-storage
+          MountPath: /var/lib/rstudio-server/shared-storage
+          SubPath: shared-storage
+
+    session:
+      rsession.conf:
+        default-rsconnect-server: "http://${CONNECT_HOST}/"   # one-click publishing to Connect
+        session-timeout-minutes: 60
+      # Sessions install packages from the in-cluster Package Manager.
+      repos.conf:
+        CRAN: "http://posit-pm-rstudio-pm.${NAMESPACE}.svc.cluster.local/cran/__linux__/noble/latest"
+      pip.conf:
+        global:
+          index-url: "http://posit-pm-rstudio-pm.${NAMESPACE}.svc.cluster.local/pypi/latest/simple"
+          trusted-host: "posit-pm-rstudio-pm.${NAMESPACE}.svc.cluster.local"
+
+    profiles:
+      launcher.kubernetes.profiles.conf:
+        "*":
+          # Session size. Requests = limits, since Autopilot sizes and bills pods by requests and
+          # forces limits down to them anyway.
+          default-cpus: "1.0"
+          default-cpus-request: "1.0"
+          default-mem-mb: "4096"
+          default-mem-mb-request: "4096"
+          max-cpus: "4.0"
+          max-cpus-request: "4.0"
+          max-mem-mb: "16384"
+          max-mem-mb-request: "16384"
+          # Users can only launch the images Workbench lists (session.image), not type any image.
+          allow-unknown-images: 0
+
+    # Local users and SAML/OIDC provisioning do not need the bundled SSSD.
+    sssd:
+      enabled: false

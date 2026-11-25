@@ -5,3 +5,7 @@ rendered/
 # Posit license files: never commit
 *.lic
 *.pem
+# Your local settings (project, prefix, license paths)
+env.local.sh
+# Dependency charts that `helm dependency build` downloads (Chart.lock records the versions)
+argocd/wrapper/charts/

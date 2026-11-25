@@ -2,6 +2,10 @@
 # Every script reads this file. You can also set any value from the environment, for example:
 #   PROJECT_ID=my-project NAME_PREFIX=jane-posit ./scripts/infra.sh up
 
+# Optional local overrides (git-ignored): put your own values in env.local.sh, so that this file
+# stays unchanged. Example: export PROJECT_ID=my-project NAME_PREFIX=jane-posit
+[ -f "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/env.local.sh" ] && source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/env.local.sh"
+
 # --- Project / location (EDIT) ------------------------------------------------
 # Defaults to your current gcloud project.
 export PROJECT_ID="${PROJECT_ID:-$(gcloud config get-value project 2>/dev/null)}"

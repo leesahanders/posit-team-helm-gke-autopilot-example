@@ -32,6 +32,7 @@ What you get:
 
 ```
 env.sh                     the only file you edit: project, region, name prefix, license paths
+                           (or put your values in env.local.sh, which git ignores)
 values/                    ONE complete Helm values file per product (everything we change from the
   workbench.yaml             chart defaults, with comments). ${VARIABLES} are filled in from env.sh.
   connect.yaml
@@ -43,6 +44,11 @@ scripts/
   infra.sh                 gcloud: VPC, Cloud SQL, Filestore, Autopilot cluster, private DNS (up / down / status)
   deploy.sh                Secrets, storage, Gateway, Helm installs, smoke test, port-forward
   install-gcloud.sh        installs gcloud + the GKE auth plugin (Ubuntu / Debian / WSL)
+  argocd.sh                installs Argo CD in the test cluster and deploys with it (see argocd/)
+argocd/
+  applications/            one Argo CD Application for each product, and an app-of-apps (root.yaml)
+  wrapper/                 optional: one chart with the three Posit charts as dependencies
+  README.md                how to use each option, chart mirroring, required labels
 docs/
   autopilot-gotchas.md     why each non-obvious setting exists, alternatives, production checklist
   troubleshooting.md       symptom -> cause -> fix
@@ -122,12 +128,27 @@ Your Google login can expire, sometimes daily. If it does, the scripts stop and 
 
 The command `./scripts/deploy.sh render` writes the completed values and all Kubernetes objects to `rendered/`. It does not change the cluster. Use it to review the setup, or as input for a GitOps tool.
 
+## Deploying with Argo CD
+
+The folder [argocd/](argocd/README.md) has Argo CD examples that use the same values files. Option 1 is one Application for each product: Posit's chart, plus a values file from your git repository. Option 2 is an optional wrapper chart. To try option 1 in the test cluster, use these steps in place of `deploy.sh all`:
+
+```bash
+./scripts/deploy.sh bootstrap && ./scripts/deploy.sh storage && ./scripts/deploy.sh gateway
+./scripts/argocd.sh install    # Argo CD into namespace argocd
+./scripts/argocd.sh apply      # Package Manager -> Connect -> Workbench, each synced and healthy
+./scripts/deploy.sh pm-policy && ./scripts/deploy.sh smoke
+```
+
+The test has no git server, so `argocd.sh` puts the values inline in each Application. Before you run `infra.sh down`, run `./scripts/argocd.sh uninstall`. If you do not, Argo CD creates the deleted objects again.
+
 ## Not tested yet
 
 The docs mention these items, but we did not run them in this setup:
 
 - Filestore Enterprise multishare through a StorageClass.
-- Deployment with Argo CD or Flux.
+- Deployment with Flux.
+- Argo CD that reads the values from a git repository or the charts from an OCI registry. (The test puts the values inline.)
+- The Kustomize and plugin options for required labels in `argocd/README.md`.
 - Secret Manager for Posit's secrets, as mounted files or synced Secrets.
 - Metrics collection with Google-managed Prometheus.
 - PodDisruptionBudgets or longer grace periods in place of `safe-to-evict`.

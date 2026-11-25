@@ -1,0 +1,22 @@
+# App-of-apps: one Application that manages the three product Applications in argocd/applications/
+# from your git repository, so that the sync waves apply in order. Apply only this file.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: posit-team
+  namespace: argocd
+spec:
+  project: default
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  source:
+    repoURL: <https://git.example.com/your-org/posit-team-config.git>
+    targetRevision: main
+    path: argocd/applications
+    directory:
+      exclude: root.yaml
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
