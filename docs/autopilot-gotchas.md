@@ -53,6 +53,11 @@ Use the `-std` variants of `posit/workbench-session` and `posit/connect-content`
 
 If you build your own images, include the same system libraries.
 
+The first session on a new node takes 3 to 4 minutes to open. This is not a fault. Most of the time is spent downloading the images: `workbench-session-init` (about 2 GB, 1 to 2 minutes), then the session image (about 1.7 GB, 1 to 2 minutes). The downloads run one after the other. The next session on the same node opens much faster, because the node keeps the images. Autopilot adds and removes nodes, so some users wait again. To make first starts faster:
+
+- Copy both images into Artifact Registry in the same region. Downloads are faster, and GKE image streaming starts the container before the download is complete. Image streaming does not work for images from Docker Hub or from a proxy such as Harbor.
+- Keep a node ready, with low-priority placeholder pods that Autopilot removes when a session needs the space. This costs money while the node is idle.
+
 In the content image, R is at `/opt/R/4.6.1/bin/R`, Python is at `/opt/python/3.15.1/bin/python3`, and Quarto is at `/opt/quarto/bin/quarto`. If `executionEnvironments` has no `quarto` block, Connect does not accept Quarto content. It shows "No environment satisfies the required language versions".
 
 ## Storage (Filestore)
@@ -83,7 +88,18 @@ In the content image, R is at `/opt/R/4.6.1/bin/R`, Python is at `/opt/python/3.
 
 ## Labels and permissions
 
-- `pod.labels` puts labels on the server pods only. Session pods need `launcher.templateValues.pod.labels`. Content pods need the labels in the `metadata` of `defaultResourceJobBase`. Without them, a policy that requires labels rejects these pods.
+Many clusters have a policy (for example Kyverno or Gatekeeper) that rejects objects without labels such as cost center or team. Which labels you can set depends on the object:
+
+| Object | Setting | Tested |
+|---|---|---|
+| Server pods | `pod.labels` | Yes |
+| Workbench session Job, Pod, and Service | `launcher.templateValues.job.labels`, `.pod.labels`, and `.service.labels` | Job and Pod: yes. Our sessions did not create a Service. |
+| Connect content Job, its Pod, and its Service | `metadata.labels` and `spec.template.metadata.labels` in `defaultResourceJobBase`, and `metadata.labels` in `defaultResourceServiceBase` | Yes. Connect keeps all three. |
+| The Deployment and Service of each product, and the other objects that the chart creates | None in the released charts (`rstudio-pm` 0.20.7, `rstudio-connect` 0.21.4, `rstudio-workbench` 0.22.7) | Yes: a policy that requires labels rejects the Deployment and the Service of all three charts, even when `pod.labels` is set. |
+
+The values files set all the labels that the released charts allow. If your policy checks Deployments or Services, see "Required labels" in [../argocd/README.md](../argocd/README.md) for the options.
+
+To find out which objects your policy checks, ask for the full rejection message: it names the kind of object.
 - Workbench and Connect create a Role and a RoleBinding, so that they can start pods. If your deployment tool cannot create these, ask your platform team to create them, and set `rbac.create: false`.
 - The charts create no CRDs and no objects outside the namespace. The objects in `extraObjects` use resource types that GKE provides: Gateway API, `GCPBackendPolicy`, and `HealthCheckPolicy`.
 

@@ -121,12 +121,28 @@ Your Google login can expire, sometimes daily. If it does, the scripts stop and 
 
 - Single sign-on: `values/workbench.yaml` and `values/connect.yaml` have SAML settings in comments. Use them in place of the local test user and the Connect password login.
 - Private registry: change each `image.repository`, and keep the upstream tags. Add `imagePullSecrets`, unless you use Artifact Registry in the same project.
-- Labels: the `team` and `cost-center` labels are examples. Replace them with your own in each place in `values/`: the server pods, the Workbench session pods, and the Connect content pods.
+- Labels: the `team` and `cost-center` labels are examples. Replace them with your own in each place in `values/`: the server pods, the Workbench session Jobs, Pods, and Services, and the Connect content Jobs, Pods, and Services. The released charts cannot label their Deployments and Services. If your cluster requires that, read "Labels and permissions" in [docs/autopilot-gotchas.md](docs/autopilot-gotchas.md) first.
 - Sizes: session sizes are in `launcher.kubernetes.profiles.conf` in `workbench.yaml`. Content sizes are in `config.Scheduler` in `connect.yaml`. Package Manager uses `resources`. Before you go to production, read the checklist in [docs/autopilot-gotchas.md](docs/autopilot-gotchas.md).
 - Your own cluster, database, or storage: `values/` and `k8s/` work on any GKE Autopilot cluster with Gateway API turned on. Skip `scripts/infra.sh`. The `deploy.sh` script finds the Cloud SQL endpoint, the Gateway address, and the Filestore instance by the names in `env.sh`. If your resources have other names, change `lookup_infra` in `scripts/deploy.sh`. The script expects the database password in `.secrets/db.password`.
 - Vulnerability blocking: `PM_VULN_RULE=--vulns` (the default) blocks every package version with a known vulnerability. This also blocks content that asks for old versions. `--min-severity=7.0` blocks only high and critical vulnerabilities.
 
 The command `./scripts/deploy.sh render` writes the completed values and all Kubernetes objects to `rendered/`. It does not change the cluster. Use it to review the setup, or as input for a GitOps tool.
+
+## Running more than one environment
+
+Use one copy (clone) of this repository for each environment. Each copy keeps its own passwords and keys in `.secrets/` and its own output in `rendered/`, so two environments in one copy would overwrite each other.
+
+In each copy, put the settings in `env.local.sh` instead of editing `env.sh`. Git ignores this file. For example:
+
+```bash
+export PROJECT_ID=my-project
+export NAME_PREFIX=team-a-posit      # unique for each environment: all cloud resource names start with it
+export LICENSE_WORKBENCH=$HOME/licenses/workbench.lic
+export LICENSE_CONNECT=$HOME/licenses/connect.lic
+export LICENSE_PM=$HOME/licenses/package-manager.lic
+```
+
+The scripts ask you to type `delete` before `down` and `teardown`. To run them from another script or in the background, set `ASSUME_YES=1`.
 
 ## Deploying with Argo CD
 
@@ -139,7 +155,7 @@ The folder [argocd/](argocd/README.md) has Argo CD examples that use the same va
 ./scripts/deploy.sh pm-policy && ./scripts/deploy.sh smoke
 ```
 
-The test has no git server, so `argocd.sh` puts the values inline in each Application. Before you run `infra.sh down`, run `./scripts/argocd.sh uninstall`. If you do not, Argo CD creates the deleted objects again.
+The test has no git server, so `argocd.sh` puts the values inline in each Application. `./scripts/argocd.sh remove` and then `./scripts/argocd.sh wrapper` test option 2. Before you run `infra.sh down`, run `./scripts/argocd.sh uninstall`. If you do not, Argo CD creates the deleted objects again.
 
 ## Not tested yet
 

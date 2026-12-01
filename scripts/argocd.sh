@@ -122,6 +122,15 @@ step_wrapper() {
   export SQL_IP NAMESPACE GW_NAME GW_NAMESPACE DB_USER WB_HOST CONNECT_HOST PM_HOST
   envsubst '${NAMESPACE} ${GW_NAME} ${GW_NAMESPACE} ${SQL_IP} ${DB_USER} ${WB_HOST} ${CONNECT_HOST} ${PM_HOST}' \
     < "${ROOT}/argocd/wrapper/values.yaml" > "${RENDER_DIR}/wrapper-values.yaml"
+  # The charts mark their PersistentVolumeClaims "helm.sh/resource-policy: keep", and Argo CD respects
+  # that: after `remove`, the claims (and the data) stay. Hand them over to the new Helm release, so
+  # that Helm can take them over instead of failing with "invalid ownership metadata".
+  local pvc
+  for pvc in $(KC -n "${NAMESPACE}" get pvc -o name); do
+    KC -n "${NAMESPACE}" annotate "${pvc}" --overwrite meta.helm.sh/release-name=posit-team \
+      meta.helm.sh/release-namespace="${NAMESPACE}" argocd.argoproj.io/tracking-id- >/dev/null
+    KC -n "${NAMESPACE}" label "${pvc}" --overwrite app.kubernetes.io/managed-by=Helm >/dev/null
+  done
   helm --kube-context "${KCTX_AUTOPILOT}" -n "${NAMESPACE}" upgrade --install posit-team "${ROOT}/argocd/wrapper" \
     -f "${RENDER_DIR}/wrapper-values.yaml" --wait --timeout 20m
 }

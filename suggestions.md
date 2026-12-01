@@ -4,7 +4,7 @@ This page lists changes that we suggest for Posit's Helm charts at [rstudio/helm
 
 We found these items when we deployed all three products on GKE Autopilot with this repository. The setup uses Gateway API for ingress, Filestore for NFS storage, and Cloud SQL. We tested chart versions `rstudio-pm` 0.20.7, `rstudio-connect` 0.21.4, and `rstudio-workbench` 0.22.7 (all 2026.10.0).
 
-No item is a blocker. Each item has a workaround in the values files today, and the files in `values/` use these workarounds. The suggested changes make the charts safe by default, so that each team does not have to find the workarounds again.
+Most items have a workaround in the values files today, and the files in `values/` use these workarounds. One item has no workaround in the values files: labels on the Deployment and the Service (item 4). On a cluster that requires labels on those objects, it blocks the install. The suggested changes make the charts safe by default, so that each team does not have to find the workarounds again.
 
 Each item has one of these evidence levels:
 
@@ -19,7 +19,7 @@ Each item has one of these evidence levels:
 | 1 | rstudio-pm | Give Package Manager enough ephemeral storage for a sync | Seen live | High. Autopilot stops Package Manager again and again. |
 | 2 | All three | Set or document resource requests for Autopilot, including ephemeral storage for session and content pods | Seen live | High. Workbench sessions stop before they open. |
 | 3 | Images | Add the system libraries that Package Manager binaries need to the default images | Seen live | High. Shiny content fails on the default image. |
-| 4 | rstudio-workbench, rstudio-connect | Put common labels on session and content pods | Seen live | High if a label policy is in use. Every session and content run fails. |
+| 4 | All three | Add one value (`commonLabels`) that labels every object the chart creates | Seen live | Blocker if a policy requires labels on Deployments or Services. No values-file workaround. |
 | 5 | rstudio-workbench | Document how `helm template` (Argo CD, Flux) handles the generated keys | From rendering | High for GitOps. Users are logged out on every sync. |
 | 6 | All three | Tell Autopilot users how to protect pods from node consolidation | Seen live | High on Autopilot. Running sessions can stop. |
 | 7 | rstudio-workbench | Mount shared storage into session pods by default | Seen live | Medium. Every session logs `Permission denied`. |
@@ -68,15 +68,30 @@ We suggest one of two changes. Add the libraries that common Package Manager bin
 
 Workaround: the `-std` tags in [`values/workbench.yaml`](values/workbench.yaml) and [`values/connect.yaml`](values/connect.yaml).
 
-### 4. Labels on session and content pods
+### 4. Labels on every object (`commonLabels`)
 
-The `pod.labels` value puts labels on the server pod only. Workbench session pods get none (`launcher.templateValues.pod.labels` is `{}` by default). Connect content pods also get none (`backends.kubernetes.defaultResourceJobBase`).
+Many platforms require labels such as cost center, team, or app ID. An admission policy (a rule that the cluster checks before it creates an object) rejects objects without them. The released charts give you labels in only some places:
 
-Many platforms require labels such as cost center, team, or app ID on every pod. An admission policy (a rule that the cluster checks before it starts a pod) rejects pods without them. With such a policy, every session and every content run fails. The error does not point to the cause.
+- `pod.labels` labels the server pod only.
+- Workbench session Jobs, Pods, and Services: `launcher.templateValues.{job,pod,service}.labels`. They are empty by default.
+- Connect content Jobs, Pods, and Services: the `metadata` in `backends.kubernetes.defaultResourceJobBase` and `defaultResourceServiceBase`.
+- The Deployment, the Service, and the other objects that the chart creates: no value. The Deployment has no `metadata.labels` at all.
 
-We suggest one chart-wide value, for example `commonLabels` or `global.labels`. The chart puts these labels on every object that it creates, and also on the session and content pod templates. Please also document which pods `pod.labels` covers.
+We tested this with a policy that requires four labels. With `pod.labels` set, the policy rejects the Deployment and the Service of all three charts. So the install cannot finish, and nothing in the values files can fix it. Workbench and Connect keep the runtime labels above: session and content Jobs and Pods were admitted, and so were the content Services.
 
-Workaround: the `labels` blocks in all three values files.
+We suggest one chart-wide value, `commonLabels`, as the Chronicle chart already has. The chart adds it to `metadata.labels` on every object, and to the pod template. Requirements:
+
+- Never add it to the selector labels. A Deployment's selector cannot change, so this would break `helm upgrade` for existing installs.
+- Keep the default empty, so that nobody else's output changes.
+- Include the Role and RoleBinding. In Workbench these come from `rstudio-library.rbac`, which labels only the ServiceAccount.
+- Say whether `extraObjects` get the labels. (Users write those objects in full, so they can add labels themselves.)
+- Decide whether `commonLabels` also flows to session and content pods. This is friendlier, but a larger change.
+
+We tested a draft of this change on the same cluster, with the policy active: `helm upgrade` succeeded for all three charts, and the Deployments and Services had the labels. The only object without labels was the Workbench Role and RoleBinding, as described above.
+
+Please also document which objects `pod.labels` covers.
+
+Workaround today: the `labels` blocks in all three values files cover the pods and runtime objects. For Deployments and Services, the options are outside the chart. See "Required labels" in [argocd/README.md](argocd/README.md).
 
 ### 5. `helm template` (Argo CD, Flux) and the generated keys
 
@@ -202,6 +217,7 @@ We searched the issues and pull requests in [rstudio/helm](https://github.com/rs
 | 2. Resources on Autopilot | [#698](https://github.com/rstudio/helm/pull/698), [#701](https://github.com/rstudio/helm/pull/701) | Merged | These added `launcher.templateValues.pod.ephemeralStorage`, the value that we use. Its default is still empty. |
 | 2. Resources on Autopilot | [#306](https://github.com/rstudio/helm/issues/306) "Connect: allow specifying resources in templates" | Open | A policy on AKS rejected content pods without resources, which is the same problem in another cloud. A maintainer points to `Scheduler.*`, which is what we use. |
 | 2 and 4. Content pod settings | [#752](https://github.com/rstudio/helm/issues/752) | Open | The Helm docs recommend `job-json-overrides` for Connect jobs. Connect ignores it when templates are on, which is the default. Use `defaultResourceJobBase`. |
+| 4. Labels on every object | [#804](https://github.com/rstudio/helm/issues/804), [#805](https://github.com/rstudio/helm/issues/805) "Support for adding annotations to deployment spec" (Package Manager, Workbench) | Open on 2026-12-01 | The same gap for annotations: the Deployment's own metadata cannot be set. A `commonLabels` change could add `deployment.labels` and `deployment.annotations` too. |
 | 4. Labels on content pods | [#720](https://github.com/rstudio/helm/issues/720) "What is the correct way to modify the pod spec for Connect" | Open | The same confusion about which value reaches which pod. |
 | 6. Node consolidation | [#716](https://github.com/rstudio/helm/issues/716) "document content pod anti-affinity recommendations" | Open | Spreads content pods, so that memory pressure on one node evicts fewer of them. |
 | 6. Node consolidation | [#378](https://github.com/rstudio/helm/pull/378), [#412](https://github.com/rstudio/helm/pull/412) | Merged | These added `podDisruptionBudget` and `terminationGracePeriodSeconds`, the alternatives to `safe-to-evict`. |

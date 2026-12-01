@@ -2,6 +2,8 @@
 
 This folder shows two ways to deploy the three products with Argo CD. Both use the same product settings as `../values/`.
 
+Start with `applications/`. It keeps Posit's charts and values files as they are, which makes upgrades and support simpler. Use `wrapper/` only if your platform expects one chart for each application.
+
 | | `applications/` (recommended) | `wrapper/` (optional) |
 |---|---|---|
 | What it is | One Argo CD Application for each product. Each one uses Posit's chart directly, with a values file from your git repository. | One chart of your own, with the three Posit charts as dependencies. One Argo CD Application installs it. |
@@ -37,6 +39,16 @@ Use option 1 or option 2, not both. The two options create objects with the same
 
 To change from option 1 to option 2 (or back), delete the first deployment completely before you install the other. Kubernetes does not let a Deployment's selector change, and the selector contains the release name.
 
+When you delete the first deployment, the storage claims (PersistentVolumeClaims) stay. The Posit charts mark them `helm.sh/resource-policy: keep`, and both Helm and Argo CD obey this, so your data is safe. The new deployment then fails with "invalid ownership metadata", because it does not own those claims. To keep the data, give the claims to the new release before you install it. For the wrapper (release `posit-team`), run this for each claim:
+
+```bash
+kubectl -n posit annotate pvc <claim> --overwrite meta.helm.sh/release-name=posit-team \
+  meta.helm.sh/release-namespace=posit argocd.argoproj.io/tracking-id-
+kubectl -n posit label pvc <claim> --overwrite app.kubernetes.io/managed-by=Helm
+```
+
+`./scripts/argocd.sh wrapper` does this for you.
+
 `wrapper/values.yaml` is a copy of `../values/` in a different shape. If you change one, change the other.
 
 ## Copying Posit's charts into your own registry
@@ -54,8 +66,8 @@ Then, in each Application, set `repoURL: us-docker.pkg.dev/<project>/<repository
 
 Many clusters reject objects without required labels, for example cost center or team. Before you change anything, find out which object the policy checks:
 
-- Most policies check pods. Kyverno applies pod policies to Deployments by checking the pod template. The values files already set the pod labels, for the server pods, the Workbench session pods, and the Connect content pods.
-- If the policy checks the Deployment's own labels, the Posit charts cannot set them today. These options work without a chart change:
+- Some policies check pods only. Kyverno applies pod policies to Deployments by checking the pod template. The values files already label the server pods, and the Jobs, Pods, and Services that Workbench and Connect create at runtime. We tested that the products keep these labels.
+- If the policy checks the Deployment's or the Service's own labels, the released Posit charts cannot set them. We tested this: such a policy rejects the Deployment and the Service of all three charts. These options work without a chart change:
   - The platform team adds a rule that copies the labels from the namespace onto every object in it, for example a Kyverno mutate policy or Gatekeeper `AssignMetadata`.
   - Argo CD builds the chart with Kustomize and adds the labels (`helmCharts` with `labels`). This needs `--enable-helm` in the Argo CD Kustomize build options.
   - An Argo CD Config Management Plugin runs `helm template` and then adds the labels.

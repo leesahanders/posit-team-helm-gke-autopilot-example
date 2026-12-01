@@ -171,8 +171,10 @@ rstudio-connect:
     # Stops Autopilot's node consolidation from moving the server (see docs/autopilot-gotchas.md).
     annotations:
       cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
-    # Example governance labels. Replace with your organization's, or delete. (Content pods get theirs
-    # from defaultResourceJobBase below: pod.labels only reaches the server pod.)
+    # Example governance labels. Replace with your organization's, or delete. (Content Jobs, Pods, and
+    # Services get theirs from defaultResourceJobBase and defaultResourceServiceBase below: pod.labels only
+    # reaches the server pod. The released chart cannot label the Deployment or the Service; see
+    # docs/autopilot-gotchas.md.)
     labels:
       team: example-data-science-team
       cost-center: "0000"
@@ -189,9 +191,22 @@ rstudio-connect:
         repository: posit/connect-content-init
         tag: "2026.10.0"
       # Template for every content pod. The chart adds its init container and runtime volume to it.
+      # Base for the Service of each content item. Here only for the labels.
+      defaultResourceServiceBase:
+        apiVersion: v1
+        kind: Service
+        metadata:
+          labels:
+            team: example-data-science-team
+            cost-center: "0000"
       defaultResourceJobBase:
         apiVersion: batch/v1
         kind: Job
+        # Labels on the Job itself. Its pod template (below) needs them too. Tested: Connect keeps both.
+        metadata:
+          labels:
+            team: example-data-science-team
+            cost-center: "0000"
         spec:
           template:
             metadata:
@@ -353,8 +368,9 @@ rstudio-workbench:
     # Stops Autopilot's node consolidation from moving the server (see docs/autopilot-gotchas.md).
     annotations:
       cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
-    # Example governance labels. Replace with your organization's, or delete. (Session pods get theirs
-    # from launcher.templateValues below: pod.labels only reaches the server pod.)
+    # Example governance labels. Replace with your organization's, or delete. (Session Jobs, Pods, and
+    # Services get theirs from launcher.templateValues below: pod.labels only reaches the server pod.
+    # The released chart cannot label the Deployment or the Service; see docs/autopilot-gotchas.md.)
     labels:
       team: example-data-science-team
       cost-center: "0000"
@@ -381,6 +397,16 @@ rstudio-workbench:
   # Session pods are created at runtime by Workbench, so they need their own settings here.
   launcher:
     templateValues:
+      # Each session is a Job and a Pod (and, in some setups, a Service). A policy that requires labels
+      # may check any of them, so label all three. Tested: the Job and the Pod keep these labels.
+      job:
+        labels:
+          team: example-data-science-team
+          cost-center: "0000"
+      service:
+        labels:
+          team: example-data-science-team
+          cost-center: "0000"
       pod:
         # A moved session pod kills the user's running session.
         annotations:
