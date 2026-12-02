@@ -77,7 +77,7 @@ Many platforms require labels such as cost center, team, or app ID. An admission
 - Connect content Jobs, Pods, and Services: the `metadata` in `backends.kubernetes.defaultResourceJobBase` and `defaultResourceServiceBase`.
 - The Deployment, the Service, and the other objects that the chart creates: no value. The Deployment has no `metadata.labels` at all.
 
-We tested this with a policy that requires four labels. With `pod.labels` set, the policy rejects the Deployment and the Service of all three charts. So the install cannot finish, and nothing in the values files can fix it. Workbench and Connect keep the runtime labels above: session and content Jobs and Pods were admitted, and so were the content Services.
+We tested this with a policy that requires four labels. With `pod.labels` set, the policy rejects the Deployment and the Service of all three charts. So the install cannot finish, and nothing in the values files can fix it. Workbench and Connect keep the runtime labels above: session and content Jobs, Pods, and Services were admitted.
 
 We suggest one chart-wide value, `commonLabels`, as the Chronicle chart already has. The chart adds it to `metadata.labels` on every object, and to the pod template. Requirements:
 

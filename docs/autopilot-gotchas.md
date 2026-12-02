@@ -83,7 +83,7 @@ In the content image, R is at `/opt/R/4.6.1/bin/R`, Python is at `/opt/python/3.
 - Workbench's `secure-cookie-key` and `launcher.pem` must come from `existingSecret`. Argo CD and Flux use `helm template`. Without `existingSecret`, the chart makes new keys on every render, and all users are logged out.
 - The GKE Secret Manager add-on can only mount secrets as files. Workbench reads its keys and `database.conf` from Kubernetes Secrets, so it needs real Secrets. A separate Secret Manager feature can copy secrets into Kubernetes Secrets (`--enable-secret-sync`, GKE 1.33 and later). `scripts/infra.sh` turns it on for the cluster. You can mount the license files instead of using a Secret: set `license.file.secret: false`, add a volume, and set `*_LICENSE_FILE_PATH`. We did not test these options.
 - Package Manager keeps its blocklist rules (for vulnerability blocking) in its database, not in its configuration. You create them with `rspm`, through `./scripts/deploy.sh pm-policy`. With GitOps, run the same command from a Job with an API token.
-- The strict rule (`--vulns`) blocks every known vulnerability, also low ones. Content that asks for an old version then fails with `403 Forbidden` from Package Manager. We saw this with a gallery example that asks for `tornado` 6.5.10. The rule `PM_VULN_RULE=--min-severity=7.0` blocks only high and critical vulnerabilities.
+- The default rule (`--min-severity=7.0`) blocks only high and critical vulnerabilities. The strict rule (`--vulns`) blocks every known vulnerability, also low ones. With the strict rule, content that asks for an old version fails with `403 Forbidden` from Package Manager. We saw this with a gallery example that asks for `tornado` 6.5.10, and with the Connect extensions "Chat with Content" and "Content Health Monitor", which ask for `opentelemetry-api` 1.45.1. The Connect UI then shows only "An error occurred while building the content".
 - Connect does not restart when you change `executionEnvironments`. This is by design. The mounted file updates, and Connect reads it again after 1 to 2 minutes.
 
 ## Labels and permissions
@@ -93,7 +93,7 @@ Many clusters have a policy (for example Kyverno or Gatekeeper) that rejects obj
 | Object | Setting | Tested |
 |---|---|---|
 | Server pods | `pod.labels` | Yes |
-| Workbench session Job, Pod, and Service | `launcher.templateValues.job.labels`, `.pod.labels`, and `.service.labels` | Job and Pod: yes. Our sessions did not create a Service. |
+| Workbench session Job, Pod, and Service | `launcher.templateValues.job.labels`, `.pod.labels`, and `.service.labels` | Yes. Workbench keeps all three. The Service is named `service-<id>`, not after the session. |
 | Connect content Job, its Pod, and its Service | `metadata.labels` and `spec.template.metadata.labels` in `defaultResourceJobBase`, and `metadata.labels` in `defaultResourceServiceBase` | Yes. Connect keeps all three. |
 | The Deployment and Service of each product, and the other objects that the chart creates | None in the released charts (`rstudio-pm` 0.20.7, `rstudio-connect` 0.21.4, `rstudio-workbench` 0.22.7) | Yes: a policy that requires labels rejects the Deployment and the Service of all three charts, even when `pod.labels` is set. |
 

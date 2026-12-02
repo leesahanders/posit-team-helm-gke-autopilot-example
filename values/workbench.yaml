@@ -73,8 +73,8 @@ sharedStorage:
 # Session pods are created at runtime by Workbench, so they need their own settings here.
 launcher:
   templateValues:
-    # Each session is a Job and a Pod (and, in some setups, a Service). A policy that requires labels
-    # may check any of them, so label all three. Tested: the Job and the Pod keep these labels.
+    # Each session is a Job, a Pod, and a Service. A policy that requires labels may check any of
+    # them, so label all three. Tested: Workbench keeps these labels on all three.
     job:
       labels:
         team: example-data-science-team

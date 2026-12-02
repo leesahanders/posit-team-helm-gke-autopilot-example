@@ -30,10 +30,11 @@ KCTX="${KCTX_AUTOPILOT}"
 RENDER_DIR="${ROOT}/rendered"
 mkdir -p "${RENDER_DIR}" "${SECRETS_DIR}" && chmod 700 "${SECRETS_DIR}"
 
-# Package Manager vulnerability rule. "--vulns" blocks every version with ANY known vulnerability
-# (strict). It also blocks content that asks for old versions, for example some Posit gallery examples.
-# "--min-severity=7.0" blocks only high and critical. Needs PM Enhanced or Advanced.
-PM_VULN_RULE="${PM_VULN_RULE:---vulns}"
+# Package Manager vulnerability rule. The default "--min-severity=7.0" blocks versions with a high or
+# critical vulnerability. "--vulns" blocks every version with ANY known vulnerability (strict); it also
+# blocks content that asks for old versions, for example Connect gallery examples and extensions.
+# Set it to "" for no blocking. Needs PM Enhanced or Advanced.
+PM_VULN_RULE="${PM_VULN_RULE:---min-severity=7.0}"
 
 # Always an explicit context, never whatever cluster happens to be current.
 K()  { kubectl --context "${KCTX}" -n "${NAMESPACE}" "$@"; }
@@ -224,9 +225,16 @@ step_pm_policy() {
   require_cluster
   [[ -n "${PM_VULN_RULE}" ]] || { echo "    PM_VULN_RULE empty: no vulnerability blocking"; return 0; }
   log "Package Manager blocklist rule (${PM_VULN_RULE})"
+  # Idempotent. If PM_VULN_RULE changed since the last run, the rule that this script created before is
+  # deleted, so that the old rule does not keep blocking. Rules that you created yourself are kept.
   K exec deploy/posit-pm-rstudio-pm -c rspm -- sh -c '
     rspm=/opt/rstudio-pm/bin/rspm
-    desc="Block packages with known security vulnerabilities ('"${PM_VULN_RULE}"')"
+    prefix="Block packages with known security vulnerabilities ("
+    desc="${prefix}'"${PM_VULN_RULE}"')"
+    $rspm list blocklist-rules 2>/dev/null | awk -v p="$prefix" -v d="$desc" "
+      /^ID:/ {id=\$2}
+      /-- Description:/ {sub(/.*-- Description: /, \"\"); if (index(\$0, p) == 1 && \$0 != d) print id}" |
+    while read -r id; do echo "    deleting old rule ${id}"; $rspm delete blocklist-rule --id="${id}"; done
     if $rspm list blocklist-rules 2>/dev/null | grep -qF "$desc"; then echo "    exists: $desc"
     else $rspm create blocklist-rule '"${PM_VULN_RULE}"' --description="$desc"; fi
     $rspm list blocklist-rules'
